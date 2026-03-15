@@ -9,18 +9,11 @@ load_dotenv()
 from app.config import settings
 from app.database import db
 
-# --- Environment Configuration ---
+# --- Framework & Library Imports ---
 import logging
 import uvicorn
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from app.api.v1.endpoints import jobs as jobs_endpoints
-from app.api.v1.endpoints import auth as auth_endpoints
-from app.api.v1.endpoints import analyze as analyze_endpoints
-from app.api.v1.endpoints import insights as insights_endpoints
-from app.api.v1.endpoints import chat as chat_endpoints
-from app.api.v1.endpoints import skills as skills_endpoints
-# Include API routers
 
 # Configure logging
 logging.basicConfig(
@@ -51,6 +44,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# --- Router Imports (Must be after middleware setup) ---
+from app.api.v1.endpoints import jobs as jobs_endpoints
+from app.api.v1.endpoints import auth as auth_endpoints
+from app.api.v1.endpoints import analyze as analyze_endpoints
+from app.api.v1.endpoints import insights as insights_endpoints
+from app.api.v1.endpoints import chat as chat_endpoints
+from app.api.v1.endpoints import skills as skills_endpoints
 
 
 # Ensure uploads directory exists
