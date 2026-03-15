@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     CLERK_ISSUER: Optional[str] = None   # Set in production
     
     # Frontend Info
-    FRONTEND_URL: str = "http://localhost:5173,http://localhost:3000"
+    FRONTEND_URL: str = "http://localhost:5173,http://localhost:3000,https://skill-flow-ai-37166.vercel.app"
     
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

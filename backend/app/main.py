@@ -9,12 +9,12 @@ load_dotenv()
 from app.config import settings
 from app.database import db
 
-# --- Environment-based CORS configuration ---
-# STEP 4: Protect startup logic with safe fallbacks
-_raw_origins = os.getenv("FRONTEND_URL", settings.FRONTEND_URL)
-ALLOWED_ORIGINS: list = [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
-if not ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS = ["http://localhost:5173", "http://localhost:3000"]
+# --- Production CORS configuration ---
+ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "https://skill-flow-ai-37166.vercel.app"
+]
 import logging
 import uvicorn
 from fastapi.responses import JSONResponse
@@ -48,7 +48,7 @@ app = FastAPI(
 os.makedirs("uploads", exist_ok=True)
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
-# CORS middleware — origins controlled via FRONTEND_URL environment variable
+# CORS middleware — precisely configured for production Vercel frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
