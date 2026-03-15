@@ -12,9 +12,10 @@ from app.database import db
 # --- Environment-based CORS configuration ---
 _raw_origins = settings.FRONTEND_URL
 ALLOWED_ORIGINS: list = [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
+import logging
+import uvicorn
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-import logging
 from app.api.v1.endpoints import jobs as jobs_endpoints
 from app.api.v1.endpoints import auth as auth_endpoints
 from app.api.v1.endpoints import analyze as analyze_endpoints
