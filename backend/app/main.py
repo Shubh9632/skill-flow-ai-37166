@@ -6,6 +6,8 @@ import os
 
 load_dotenv()
 
+from app.config import settings
+
 # --- Environment-based CORS configuration ---
 _raw_origins = settings.FRONTEND_URL
 ALLOWED_ORIGINS: list = [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
@@ -21,7 +23,7 @@ from app.api.v1.endpoints import analyze as analyze_endpoints
 from app.api.v1.endpoints import insights as insights_endpoints
 from app.api.v1.endpoints import chat as chat_endpoints
 from app.api.v1.endpoints import skills as skills_endpoints
-from app.config import settings
+# Include API routers
 
 # Configure logging
 logging.basicConfig(
