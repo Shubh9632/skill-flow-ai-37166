@@ -9,12 +9,7 @@ load_dotenv()
 from app.config import settings
 from app.database import db
 
-# --- Production CORS configuration ---
-ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://skill-flow-ai-37166.vercel.app"
-]
+# --- Environment Configuration ---
 import logging
 import uvicorn
 from fastapi.responses import JSONResponse
@@ -38,25 +33,31 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="Skill2Job API",
     description="API for scraping and managing job listings from Internshala",
-    version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
     openapi_url="/openapi.json"
 )
+
+# --- Standardized CORS Configuration ---
+# Fixed: defined immediately after app instance and before any routes
+origins = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "https://skill-flow-ai-37166.vercel.app"
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 # Ensure uploads directory exists
 os.makedirs("uploads", exist_ok=True)
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
-# CORS middleware — precisely configured for production Vercel frontend
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-logger.info(f"CORS allowed origins: {ALLOWED_ORIGINS}")
+logger.info(f"CORS allowed origins: {origins}")
 
 # Include API routers
 app.include_router(
