@@ -10,7 +10,11 @@ if (!clerkPubKey) {
 }
 
 createRoot(document.getElementById("root")!).render(
-    <ClerkProvider publishableKey={clerkPubKey}>
+    <ClerkProvider 
+        publishableKey={clerkPubKey}
+        signInFallbackRedirectUrl="/dashboard"
+        signUpFallbackRedirectUrl="/dashboard"
+    >
         <App />
     </ClerkProvider>
 );
