@@ -1,0 +1,378 @@
+import { Job } from "@/components/dashboard/JobCard";
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+
+export interface UserProfile {
+  full_name?: string;
+  headline?: string;
+  about?: string;
+  location?: string;
+  country?: string;
+  experience_years?: number | string;
+  work_type?: string;
+  salary_expectation?: {
+    min?: number | string;
+    max?: number | string;
+  };
+  links?: {
+    github?: string;
+    linkedin?: string;
+    portfolio?: string;
+  };
+  preferences?: {
+    prefer_internships?: boolean;
+    country?: string;
+  };
+  avatar_url?: string;
+  resume_url?: string;
+  [key: string]: unknown;
+}
+
+export interface UserSkills {
+  skills: string[];
+  email?: string;
+  profile?: UserProfile;
+}
+
+export interface RoleMatch {
+  role: string;
+  score: number;
+  missing?: string[];
+  description?: string;
+}
+
+export interface UIRoleMatch {
+  role: string;
+  compatibility: number;
+  missingSkills: string[];
+  matchedSkills: string[];
+  description: string;
+}
+
+export interface SkillCategory {
+  name: string;
+  current: number;
+  required: number;
+}
+
+export interface AnalysisResult {
+  roleMatches: UIRoleMatch[];
+  bestRole: string;
+  skillCategories: SkillCategory[];
+  readinessPercentage: number;
+  recommendedSkills: string[];
+}
+
+export interface InsightResponse {
+  one_line: string;
+  data: {
+    role: string;
+    current_score: number;
+    target_score: number;
+    missing: string[];
+    next_steps: {
+      skill: string;
+      why: string;
+      resource: {
+        title: string;
+        type: string;
+        url: string;
+      };
+    }[];
+  };
+}
+
+export interface JobsResponse {
+  jobs?: Job[];
+  items?: Job[];
+  total: number;
+  page: number;
+  pages?: number;
+  limit?: number;
+}
+
+export interface LoginCredentials {
+  email: string;
+  password: string;
+}
+
+export interface SignupData {
+  email: string;
+  password: string;
+  full_name: string;
+  country?: string;
+}
+
+const getAuthToken = () => {
+  // Try to get token from localStorage (for custom auth)
+  const token = localStorage.getItem("token");
+  // If using Clerk, we might need to get the session token
+  // For now, return localStorage token or null
+  return token;
+};
+
+const getAuthHeaders = (includeAuth: boolean = true): HeadersInit => {
+  const headers: HeadersInit = { "Content-Type": "application/json" };
+  if (includeAuth) {
+    const token = getAuthToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+  }
+  return headers;
+};
+
+// Attaches HTTP status to thrown errors so components can display status-aware messages
+const handleResponse = async (response: Response) => {
+  if (response.status === 401) {
+    if (!response.url.includes("/auth/login") && !response.url.includes("/auth/register")) {
+      const body = await response.json().catch(() => ({ detail: "Session expired. Please login again." }));
+      const msg = body.detail || body.message || "Session expired. Please login again.";
+      const token = localStorage.getItem("token");
+      if (token) {
+        localStorage.removeItem("token");
+        if (window.location.pathname.startsWith("/dashboard") || window.location.pathname.startsWith("/profile")) {
+          window.location.href = "/auth";
+        }
+      }
+      const err = new Error(msg) as Error & { status: number };
+      err.status = response.status;
+      throw err;
+    }
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({ detail: "An error occurred" }));
+    // FastAPI returns errors in 'detail', not 'message'
+    const msg = body.detail || body.message || response.statusText;
+    const err = new Error(msg) as Error & { status: number };
+    err.status = response.status;
+    throw err;
+  }
+  return response.json();
+};
+
+/**
+ * Returns a human-readable error message based on HTTP status code or error detail.
+ * Use this in every component catch block instead of raw error.message.
+ */
+export const getErrorMessage = (error: unknown): string => {
+  if (!error || typeof error !== "object") return "An unexpected error occurred.";
+  const err = error as { status?: number; message?: string };
+  // Surface backend detail messages directly
+  if (err.message && err.message !== "An error occurred") {
+    // Map known status codes to friendly messages
+    if (err.status === 415) return "Only PDF files are supported.";
+    if (err.status === 422) return "Resume contains no readable text.";
+    if (err.status === 429) return "Too many requests. Please wait a moment.";
+    if (err.status === 500) return "AI service temporarily unavailable. Please try again.";
+    // Return backend's own detail message if it's meaningful
+    return err.message;
+  }
+  if (err.status === 415) return "Only PDF files are supported.";
+  if (err.status === 422) return "Resume contains no readable text.";
+  if (err.status === 429) return "Too many requests. Please wait a moment.";
+  if (err.status === 500) return "AI service temporarily unavailable. Please try again.";
+  return "An unexpected error occurred.";
+};
+
+export const api = {
+  // Auth
+  login: async (credentials: LoginCredentials) => {
+    const response = await fetch(`${API_BASE_URL}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(credentials),
+    });
+    return handleResponse(response);
+  },
+
+  signup: async (data: SignupData) => {
+    const response = await fetch(`${API_BASE_URL}/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(response);
+  },
+
+  // Profile
+  getMe: async (): Promise<UserSkills> => {
+    const response = await fetch(`${API_BASE_URL}/auth/me`, {
+      headers: getAuthHeaders(),
+    });
+    return handleResponse(response);
+  },
+
+  updateSkills: async (skills: string[]): Promise<UserSkills> => {
+    const response = await fetch(`${API_BASE_URL}/auth/me/skills`, {
+      method: "PUT",
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ skills }),
+    });
+    return handleResponse(response);
+  },
+
+  updateProfile: async (profile: UserProfile) => {
+    const response = await fetch(`${API_BASE_URL}/auth/me/profile`, {
+      method: "PUT",
+      headers: getAuthHeaders(),
+      body: JSON.stringify(profile),
+    });
+    return handleResponse(response);
+  },
+
+  uploadFile: async (file: File, type: "avatar" | "resume") => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("type", type);
+
+    const token = getAuthToken();
+    const headers: HeadersInit = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const response = await fetch(`${API_BASE_URL}/auth/me/upload`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    return handleResponse(response);
+  },
+
+  extractSkillsFromResume: async (file: File): Promise<{ extracted: string[] }> => {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const response = await fetch(`${API_BASE_URL}/skills/extract-from-resume`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${getAuthToken()}`
+      },
+      body: formData,
+    });
+    return handleResponse(response);
+  },
+
+  // Analysis
+  getInsights: async (skills: string[]): Promise<InsightResponse> => {
+    const response = await fetch(`${API_BASE_URL}/insights`, {
+      method: "POST",
+      headers: getAuthHeaders(true),
+      body: JSON.stringify({ skills }),
+    });
+    return handleResponse(response);
+  },
+
+  analyzeSkills: async (skills: string[]): Promise<AnalysisResult> => {
+    // Analyze endpoint may work without auth
+    const response = await fetch(`${API_BASE_URL}/analyze`, {
+      method: "POST",
+      headers: getAuthHeaders(false),
+      body: JSON.stringify({ skills }),
+    });
+
+    const data = await handleResponse(response);
+
+    // Map backend response matches:[{role, score, missing}] to UI format
+    if (data.matches) {
+      const matches = data.matches;
+      const bestMatch = matches[0] || {};
+      return {
+        roleMatches: matches.map((m: RoleMatch) => ({
+          role: m.role,
+          compatibility: m.score,
+          missingSkills: m.missing || [],
+          matchedSkills: [],
+          description: m.description || ""
+        })),
+        bestRole: bestMatch.role || "Unknown",
+        skillCategories: data.skillCategories || [],
+        readinessPercentage: data.readinessPercentage || bestMatch.score || 0,
+        recommendedSkills: bestMatch.missing || []
+      };
+    }
+
+    return data;
+  },
+
+  // Jobs
+  getJobs: async (
+    tags: string[],
+    filters: Record<string, string | number | boolean | undefined | null> = {},
+    page = 1,
+    limit = 30
+  ): Promise<JobsResponse> => {
+    const params = new URLSearchParams({
+      tags: tags.join(","),
+      page: page.toString(),
+      limit: limit.toString(),
+      ...filters
+    });
+    // Clean undefined/null params
+    for (const [key, value] of Array.from(params.entries())) {
+      if (value === "undefined" || value === "null" || value === "") params.delete(key);
+    }
+
+    // Jobs endpoint may work without auth
+    const response = await fetch(`${API_BASE_URL}/jobs?${params}`, {
+      headers: getAuthHeaders(false),
+    });
+    return handleResponse(response);
+  },
+
+  getLiveJobs: async (tags: string[], page = 1, limit = 30): Promise<JobsResponse> => {
+    const params = new URLSearchParams({
+      tags: tags.join(","),
+      location: "",
+      remote_only: "true",
+      page: page.toString(),
+      limit: limit.toString(),
+    });
+    const response = await fetch(`${API_BASE_URL}/jobs/live?${params}`, {
+      headers: getAuthHeaders(false),
+    });
+    return handleResponse(response);
+  },
+
+  getJobsByRole: async (
+    role: string,
+    filters: Record<string, string | number | boolean | undefined | null> = {},
+    page = 1,
+    limit = 30
+  ): Promise<JobsResponse> => {
+    const params = new URLSearchParams({
+      role: role,
+      page: page.toString(),
+      limit: limit.toString(),
+      ...filters
+    });
+    // Clean undefined/null params
+    for (const [key, value] of Array.from(params.entries())) {
+      if (value === "undefined" || value === "null" || value === "") params.delete(key);
+    }
+
+    const response = await fetch(`${API_BASE_URL}/jobs/live/by-role?${params}`, {
+      headers: getAuthHeaders(false),
+    });
+    return handleResponse(response);
+  },
+
+  refreshJobs: async (skills: string[]): Promise<void> => {
+    const response = await fetch(`${API_BASE_URL}/refresh-jobs`, {
+      method: "POST",
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ skills, pages: 1 }),
+    });
+    return handleResponse(response);
+  },
+
+  chat: async (messages: { role: string; content: string }[], token?: string | null): Promise<{ reply: string; jobs?: unknown[] }> => {
+    const headers = getAuthHeaders(false);
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+    const response = await fetch(`${API_BASE_URL}/chat`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ messages, role_override: null }),
+    });
+    return handleResponse(response);
+  },
+};

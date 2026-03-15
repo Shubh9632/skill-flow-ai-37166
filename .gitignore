@@ -1,0 +1,29 @@
+# Development artifacts
+.venv/
+node_modules/
+__pycache__/
+dist/
+build/
+.DS_Store
+
+# Sensitive files
+.env
+.env.*
+
+# Python artifacts
+*.pyc
+*.pyo
+*.pyd
+
+# Workspace artifacts
+.vscode/
+.idea/
+
+# Backend specific
+backend/app/__pycache__/
+backend/uploads/
+
+# Frontend specific
+frontend/node_modules/
+frontend/dist/
+frontend/build/

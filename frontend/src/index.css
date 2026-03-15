@@ -1,0 +1,185 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Definition of the design system. All colors, gradients, fonts, etc should be defined here. 
+All colors MUST be HSL.
+*/
+
+@layer base {
+  :root {
+    /* SKILL2JOB-AI Design System - Dark Glassmorphic Theme */
+    
+    /* Core Background Colors */
+    --background: 0 0% 10%;
+    --foreground: 217 33% 92%;
+    
+    /* Glass Card Effect */
+    --card: 240 6% 7%;
+    --card-foreground: 217 33% 92%;
+    --card-glass: 0 0% 100% / 0.03;
+    
+    /* Popover */
+    --popover: 240 6% 7%;
+    --popover-foreground: 217 33% 92%;
+    
+    /* Primary - Electric Blue */
+    --primary: 211 100% 50%;
+    --primary-foreground: 0 0% 100%;
+    --primary-glow: 211 100% 60%;
+    
+    /* Secondary - Teal/Success */
+    --secondary: 166 100% 50%;
+    --secondary-foreground: 0 0% 10%;
+    
+    /* Warning/Gap - Orange */
+    --warning: 39 100% 50%;
+    --warning-foreground: 0 0% 10%;
+    
+    /* Muted Text */
+    --muted: 220 15% 25%;
+    --muted-foreground: 220 21% 79%;
+    
+    /* Accent */
+    --accent: 211 100% 50%;
+    --accent-foreground: 0 0% 100%;
+    
+    /* Destructive */
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 100%;
+    
+    /* Borders & Inputs */
+    --border: 240 6% 15%;
+    --input: 240 6% 15%;
+    --ring: 211 100% 50%;
+    
+    /* Radius */
+    --radius: 1.125rem;
+    
+    /* Gradients */
+    --gradient-primary: linear-gradient(135deg, hsl(211 100% 50%), hsl(191 100% 50%));
+    --gradient-secondary: linear-gradient(135deg, hsl(166 100% 50%), hsl(186 100% 50%));
+    --gradient-hero: linear-gradient(180deg, hsl(0 0% 10%) 0%, hsl(240 6% 7%) 100%);
+    
+    /* Shadows & Effects */
+    --shadow-glass: 0 8px 32px 0 rgba(0, 119, 255, 0.1);
+    --shadow-glow: 0 0 40px rgba(0, 119, 255, 0.2);
+    
+    /* Animations */
+    --transition-smooth: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html, body {
+    overflow-x: hidden;
+    max-width: 100vw;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+  
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-weight: 700;
+  }
+}
+
+@layer components {
+  /* Glass Card Effect */
+  .glass-card {
+    @apply bg-card backdrop-blur-xl border border-white/5;
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.02));
+    box-shadow: var(--shadow-glass);
+  }
+  
+  /* Animated Background */
+  .ai-background {
+    position: relative;
+    overflow: hidden;
+  }
+  
+  .ai-background::before {
+    content: '';
+    position: absolute;
+    width: 200%;
+    height: 200%;
+    background-image: 
+      radial-gradient(circle at 20% 50%, rgba(0, 119, 255, 0.1) 0%, transparent 50%),
+      radial-gradient(circle at 80% 80%, rgba(0, 255, 198, 0.08) 0%, transparent 50%);
+    animation: float 20s ease-in-out infinite;
+  }
+  
+  @keyframes float {
+    0%, 100% { transform: translate(0, 0); }
+    50% { transform: translate(-10%, -10%); }
+  }
+  
+  /* Hover Lift Effect */
+  .hover-lift {
+    transition: var(--transition-smooth);
+  }
+  
+  .hover-lift:hover {
+    transform: translateY(-4px);
+  }
+  
+  /* Skill Tag States */
+  .skill-possessed {
+    @apply bg-secondary/20 text-secondary border-secondary/40;
+  }
+  
+  .skill-missing {
+    @apply bg-warning/20 text-warning border-warning/40;
+  }
+  
+  .skill-required {
+    @apply bg-primary/20 text-primary border-primary/40;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* Custom Scrollbar Styling */
+@layer utilities {
+  /* Webkit browsers (Chrome, Safari, Edge) */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: hsl(var(--background));
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: hsl(var(--primary) / 0.3);
+    border-radius: 4px;
+    transition: background 0.3s ease;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--primary) / 0.6);
+  }
+
+  /* Firefox */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--primary) / 0.3) hsl(var(--background));
+  }
+}

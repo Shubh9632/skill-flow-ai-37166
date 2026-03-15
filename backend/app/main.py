@@ -1,0 +1,136 @@
+from fastapi import FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
+
+# --- Environment-based CORS configuration ---
+_raw_origins = settings.FRONTEND_URL
+ALLOWED_ORIGINS: list = [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+import logging
+import uvicorn
+
+from app.database import db
+from app.api.v1.endpoints import jobs as jobs_endpoints
+from app.api.v1.endpoints import auth as auth_endpoints
+from app.api.v1.endpoints import analyze as analyze_endpoints
+from app.api.v1.endpoints import insights as insights_endpoints
+from app.api.v1.endpoints import chat as chat_endpoints
+from app.api.v1.endpoints import skills as skills_endpoints
+from app.config import settings
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+# Create FastAPI app
+app = FastAPI(
+    title="Skill2Job API",
+    description="API for scraping and managing job listings from Internshala",
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json"
+)
+
+# Ensure uploads directory exists
+os.makedirs("uploads", exist_ok=True)
+app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+
+# CORS middleware — origins controlled via FRONTEND_URL environment variable
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+logger.info(f"CORS allowed origins: {ALLOWED_ORIGINS}")
+
+# Include API routers
+app.include_router(
+    jobs_endpoints.router,
+    prefix="/api/v1",
+    tags=["jobs"]
+)
+app.include_router(
+    auth_endpoints.router,
+    prefix="/api/v1/auth",
+    tags=["auth"]
+)
+app.include_router(
+    analyze_endpoints.router,
+    prefix="/api/v1",
+    tags=["analyze"]
+)
+app.include_router(
+    insights_endpoints.router,
+    prefix="/api/v1",
+    tags=["insights"]
+)
+app.include_router(
+    chat_endpoints.router,
+    prefix="/api/v1",
+    tags=["chat"]
+)
+app.include_router(
+    skills_endpoints.router,
+    prefix="/api/v1",
+    tags=["skills"]
+)
+
+# Exception handlers
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": exc.errors(), "body": exc.body},
+    )
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Internal server error"},
+    )
+
+# Startup and shutdown events
+@app.on_event("startup")
+async def startup_db_client():
+    await db.connect_to_mongo()
+    logger.info("Application startup: Connected to MongoDB")
+
+@app.on_event("shutdown")
+async def shutdown_db_client():
+    await db.close_mongo_connection()
+    logger.info("Application shutdown: Disconnected from MongoDB")
+
+# Health check endpoint
+@app.get("/health")
+async def health_check():
+    return {"status": "ok"}
+
+# Root endpoint
+@app.get("/")
+async def root():
+    return {
+        "message": "Welcome to Skill2Job API",
+        "docs": "/docs"
+    }
+
+if __name__ == "__main__":
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True,
+        log_level="info"
+    )

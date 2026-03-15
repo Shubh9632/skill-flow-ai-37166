@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="20" y1="32" x2="44" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <!-- S letter stylized -->
+  <text x="10" y="44" font-family="system-ui, sans-serif" font-weight="800" font-size="36" fill="white">S</text>
+  <!-- Arrow pointing right -->
+  <path d="M34 24 L46 32 L34 40" stroke="url(#arrow)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <!-- J letter -->
+  <text x="42" y="44" font-family="system-ui, sans-serif" font-weight="800" font-size="28" fill="#22d3ee">J</text>
+</svg>
