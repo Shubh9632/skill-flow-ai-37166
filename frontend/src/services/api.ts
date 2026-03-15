@@ -176,7 +176,7 @@ export const getErrorMessage = (error: unknown): string => {
 export const api = {
   // Auth
   login: async (credentials: LoginCredentials) => {
-    const response = await fetch(`${API_BASE_URL}/auth/login`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(credentials),
@@ -185,7 +185,7 @@ export const api = {
   },
 
   signup: async (data: SignupData) => {
-    const response = await fetch(`${API_BASE_URL}/auth/register`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
@@ -195,14 +195,14 @@ export const api = {
 
   // Profile
   getMe: async (): Promise<UserSkills> => {
-    const response = await fetch(`${API_BASE_URL}/auth/me`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
       headers: getAuthHeaders(),
     });
     return handleResponse(response);
   },
 
   updateSkills: async (skills: string[]): Promise<UserSkills> => {
-    const response = await fetch(`${API_BASE_URL}/auth/me/skills`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/auth/me/skills`, {
       method: "PUT",
       headers: getAuthHeaders(),
       body: JSON.stringify({ skills }),
@@ -211,7 +211,7 @@ export const api = {
   },
 
   updateProfile: async (profile: UserProfile) => {
-    const response = await fetch(`${API_BASE_URL}/auth/me/profile`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/auth/me/profile`, {
       method: "PUT",
       headers: getAuthHeaders(),
       body: JSON.stringify(profile),
@@ -228,7 +228,7 @@ export const api = {
     const headers: HeadersInit = {};
     if (token) headers["Authorization"] = `Bearer ${token}`;
 
-    const response = await fetch(`${API_BASE_URL}/auth/me/upload`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/auth/me/upload`, {
       method: "POST",
       headers,
       body: formData,
@@ -240,7 +240,7 @@ export const api = {
     const formData = new FormData();
     formData.append("file", file);
 
-    const response = await fetch(`${API_BASE_URL}/skills/extract-from-resume`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/skills/extract-from-resume`, {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${getAuthToken()}`
@@ -252,7 +252,7 @@ export const api = {
 
   // Analysis
   getInsights: async (skills: string[]): Promise<InsightResponse> => {
-    const response = await fetch(`${API_BASE_URL}/insights`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/insights`, {
       method: "POST",
       headers: getAuthHeaders(true),
       body: JSON.stringify({ skills }),
@@ -262,7 +262,7 @@ export const api = {
 
   analyzeSkills: async (skills: string[]): Promise<AnalysisResult> => {
     // Analyze endpoint may work without auth
-    const response = await fetch(`${API_BASE_URL}/analyze`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/analyze`, {
       method: "POST",
       headers: getAuthHeaders(false),
       body: JSON.stringify({ skills }),
@@ -311,7 +311,7 @@ export const api = {
     }
 
     // Jobs endpoint may work without auth
-    const response = await fetch(`${API_BASE_URL}/jobs?${params}`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/jobs?${params}`, {
       headers: getAuthHeaders(false),
     });
     return handleResponse(response);
@@ -325,7 +325,7 @@ export const api = {
       page: page.toString(),
       limit: limit.toString(),
     });
-    const response = await fetch(`${API_BASE_URL}/jobs/live?${params}`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/jobs/live?${params}`, {
       headers: getAuthHeaders(false),
     });
     return handleResponse(response);
@@ -348,14 +348,14 @@ export const api = {
       if (value === "undefined" || value === "null" || value === "") params.delete(key);
     }
 
-    const response = await fetch(`${API_BASE_URL}/jobs/live/by-role?${params}`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/jobs/live/by-role?${params}`, {
       headers: getAuthHeaders(false),
     });
     return handleResponse(response);
   },
 
   refreshJobs: async (skills: string[]): Promise<void> => {
-    const response = await fetch(`${API_BASE_URL}/refresh-jobs`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/refresh-jobs`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify({ skills, pages: 1 }),
@@ -368,7 +368,7 @@ export const api = {
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
     }
-    const response = await fetch(`${API_BASE_URL}/chat`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
       method: "POST",
       headers,
       body: JSON.stringify({ messages, role_override: null }),
