@@ -1,7 +1,7 @@
 import { useState, useRef } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Loader2, Plus } from "lucide-react";
+import { Upload, FileText, Check, X, Loader2, Plus } from "lucide-react";
 import { useAuth } from "@clerk/clerk-react";
 import { api, getErrorMessage } from "@/services/api";
 import { useToast } from "@/hooks/use-toast";
