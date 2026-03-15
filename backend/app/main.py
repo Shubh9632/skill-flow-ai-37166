@@ -10,8 +10,11 @@ from app.config import settings
 from app.database import db
 
 # --- Environment-based CORS configuration ---
-_raw_origins = settings.FRONTEND_URL
+# STEP 4: Protect startup logic with safe fallbacks
+_raw_origins = os.getenv("FRONTEND_URL", settings.FRONTEND_URL)
 ALLOWED_ORIGINS: list = [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
+if not ALLOWED_ORIGINS:
+    ALLOWED_ORIGINS = ["http://localhost:5173", "http://localhost:3000"]
 import logging
 import uvicorn
 from fastapi.responses import JSONResponse
