@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "@clerk/clerk-react";
 import { api, UserProfile } from "@/services/api";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import {
 export default function Profile() {
     const navigate = useNavigate();
     const { toast } = useToast();
+    const { getToken } = useAuth();
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
@@ -41,7 +43,8 @@ export default function Profile() {
     const loadProfile = async () => {
         try {
             setLoading(true);
-            const userData = await api.getMe();
+            const token = await getToken();
+            const userData = await api.getMe(token);
 
             setEmail(userData.email || "");
             setSkills(userData.skills || []);
@@ -94,8 +97,9 @@ export default function Profile() {
                 }
             };
 
-            const updatedProfile = await api.updateProfile(cleanProfile);
-            const updatedSkills = await api.updateSkills(skills);
+            const token = await getToken();
+            const updatedProfile = await api.updateProfile(cleanProfile, token);
+            const updatedSkills = await api.updateSkills(skills, token);
 
             setProfile(updatedProfile);
             setSkills(updatedSkills.skills || []);
@@ -132,7 +136,8 @@ export default function Profile() {
         if (!file) return;
 
         try {
-            const res = await api.uploadFile(file, type);
+            const token = await getToken();
+            const res = await api.uploadFile(file, type, token);
             setProfile((prev) => ({
                 ...prev,
                 [type === "avatar" ? "avatar_url" : "resume_url"]: res.url

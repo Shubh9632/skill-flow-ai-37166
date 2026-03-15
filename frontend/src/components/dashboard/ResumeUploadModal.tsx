@@ -1,7 +1,8 @@
 import { useState, useRef } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Upload, FileText, Check, X, Loader2, Plus } from "lucide-react";
+import { Loader2, Plus } from "lucide-react";
+import { useAuth } from "@clerk/clerk-react";
 import { api, getErrorMessage } from "@/services/api";
 import { useToast } from "@/hooks/use-toast";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +15,7 @@ interface ResumeUploadModalProps {
 
 export const ResumeUploadModal = ({ currentSkills, onSkillsUpdated }: ResumeUploadModalProps) => {
     const { toast } = useToast();
+    const { getToken } = useAuth();
     const [isOpen, setIsOpen] = useState(false);
     const [file, setFile] = useState<File | null>(null);
     const [loading, setLoading] = useState(false);
@@ -58,7 +60,8 @@ export const ResumeUploadModal = ({ currentSkills, onSkillsUpdated }: ResumeUplo
         if (loading) return; // Prevent duplicate submissions
         setLoading(true);
         try {
-            const response = await api.extractSkillsFromResume(fileToUpload);
+            const token = await getToken();
+            const response = await api.extractSkillsFromResume(fileToUpload, token);
             setExtractedSkills(response.extracted);
 
             // Pre-select skills that are NOT already in currentSkills

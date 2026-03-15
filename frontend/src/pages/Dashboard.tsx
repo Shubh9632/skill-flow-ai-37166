@@ -18,7 +18,7 @@ import { useAuth, useUser } from "@clerk/clerk-react";
 const Dashboard = () => {
   const { toast } = useToast();
   const navigate = useNavigate();
-  const { signOut, isLoaded: authLoaded } = useAuth();
+  const { signOut, isLoaded: authLoaded, getToken } = useAuth();
   const { user, isLoaded: userLoaded } = useUser();
   const [skills, setSkills] = useState<string[]>([]);
   const [isAnalyzed, setIsAnalyzed] = useState(false);
@@ -31,9 +31,10 @@ const Dashboard = () => {
 
   const handleSaveProfile = async () => {
     try {
-      await api.updateSkills(skills);
+      const token = await getToken();
+      await api.updateSkills(skills, token);
       // Refresh user profile to update header if needed
-      const data = await api.getMe();
+      const data = await api.getMe(token);
       if (data.profile) setUserProfile(data.profile);
 
       toast({
@@ -62,7 +63,8 @@ const Dashboard = () => {
         }
 
         // Try to get from API first
-        const data = await api.getMe().catch(() => null);
+        const token = await getToken();
+        const data = await api.getMe(token).catch(() => null);
         if (data) {
           if (data.skills) {
             setSkills(data.skills);
@@ -100,7 +102,8 @@ const Dashboard = () => {
 
     setIsAnalyzing(true);
     try {
-      const results = await api.analyzeSkills(currentSkills);
+      const token = await getToken();
+      const results = await api.analyzeSkills(currentSkills, token);
       setAnalysisResults(results);
       setIsAnalyzed(true);
       setActiveTab("analysis");

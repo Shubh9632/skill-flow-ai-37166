@@ -103,18 +103,17 @@ export interface SignupData {
   country?: string;
 }
 
-const getAuthToken = () => {
-  // Try to get token from localStorage (for custom auth)
-  const token = localStorage.getItem("token");
-  // If using Clerk, we might need to get the session token
-  // For now, return localStorage token or null
-  return token;
+const getAuthToken = (explicitToken?: string | null) => {
+  // Priority 1: Explicitly passed token (favored for Clerk useAuth workflow)
+  if (explicitToken) return explicitToken;
+  // Priority 2: localStorage (for custom auth fallback)
+  return localStorage.getItem("token");
 };
 
-const getAuthHeaders = (includeAuth: boolean = true): HeadersInit => {
+const getAuthHeaders = (includeAuth: boolean = true, explicitToken?: string | null): HeadersInit => {
   const headers: HeadersInit = { "Content-Type": "application/json" };
   if (includeAuth) {
-    const token = getAuthToken();
+    const token = getAuthToken(explicitToken);
     if (token) headers["Authorization"] = `Bearer ${token}`;
   }
   return headers;
@@ -194,39 +193,39 @@ export const api = {
   },
 
   // Profile
-  getMe: async (): Promise<UserSkills> => {
+  getMe: async (token?: string | null): Promise<UserSkills> => {
     const response = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders(true, token),
     });
     return handleResponse(response);
   },
 
-  updateSkills: async (skills: string[]): Promise<UserSkills> => {
+  updateSkills: async (skills: string[], token?: string | null): Promise<UserSkills> => {
     const response = await fetch(`${API_BASE_URL}/api/v1/auth/me/skills`, {
       method: "PUT",
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders(true, token),
       body: JSON.stringify({ skills }),
     });
     return handleResponse(response);
   },
 
-  updateProfile: async (profile: UserProfile) => {
+  updateProfile: async (profile: UserProfile, token?: string | null) => {
     const response = await fetch(`${API_BASE_URL}/api/v1/auth/me/profile`, {
       method: "PUT",
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders(true, token),
       body: JSON.stringify(profile),
     });
     return handleResponse(response);
   },
 
-  uploadFile: async (file: File, type: "avatar" | "resume") => {
+  uploadFile: async (file: File, type: "avatar" | "resume", token?: string | null) => {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("type", type);
 
-    const token = getAuthToken();
     const headers: HeadersInit = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const finalToken = getAuthToken(token);
+    if (finalToken) headers["Authorization"] = `Bearer ${finalToken}`;
 
     const response = await fetch(`${API_BASE_URL}/api/v1/auth/me/upload`, {
       method: "POST",
@@ -236,14 +235,14 @@ export const api = {
     return handleResponse(response);
   },
 
-  extractSkillsFromResume: async (file: File): Promise<{ extracted: string[] }> => {
+  extractSkillsFromResume: async (file: File, token?: string | null): Promise<{ extracted: string[] }> => {
     const formData = new FormData();
     formData.append("file", file);
 
     const response = await fetch(`${API_BASE_URL}/api/v1/skills/extract-from-resume`, {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${getAuthToken()}`
+        "Authorization": `Bearer ${token || getAuthToken()}`
       },
       body: formData,
     });
@@ -251,20 +250,20 @@ export const api = {
   },
 
   // Analysis
-  getInsights: async (skills: string[]): Promise<InsightResponse> => {
+  getInsights: async (skills: string[], token?: string | null): Promise<InsightResponse> => {
     const response = await fetch(`${API_BASE_URL}/api/v1/insights`, {
       method: "POST",
-      headers: getAuthHeaders(true),
+      headers: getAuthHeaders(true, token),
       body: JSON.stringify({ skills }),
     });
     return handleResponse(response);
   },
 
-  analyzeSkills: async (skills: string[]): Promise<AnalysisResult> => {
+  analyzeSkills: async (skills: string[], token?: string | null): Promise<AnalysisResult> => {
     // Analyze endpoint may work without auth
     const response = await fetch(`${API_BASE_URL}/api/v1/analyze`, {
       method: "POST",
-      headers: getAuthHeaders(false),
+      headers: getAuthHeaders(false, token),
       body: JSON.stringify({ skills }),
     });
 
@@ -354,10 +353,10 @@ export const api = {
     return handleResponse(response);
   },
 
-  refreshJobs: async (skills: string[]): Promise<void> => {
+  refreshJobs: async (skills: string[], token?: string | null): Promise<void> => {
     const response = await fetch(`${API_BASE_URL}/api/v1/refresh-jobs`, {
       method: "POST",
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders(true, token),
       body: JSON.stringify({ skills, pages: 1 }),
     });
     return handleResponse(response);
