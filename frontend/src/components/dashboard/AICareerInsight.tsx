@@ -5,6 +5,7 @@ import { RefreshCw, Sparkles, ExternalLink, Loader2 } from "lucide-react";
 import { api, InsightResponse, getErrorMessage } from "@/services/api";
 import { useToast } from "@/hooks/use-toast";
 import { Progress } from "@/components/ui/progress";
+import { useAuth } from "@clerk/clerk-react";
 
 interface AICareerInsightProps {
     skills: string[];
@@ -17,6 +18,8 @@ export const AICareerInsight = ({ skills }: AICareerInsightProps) => {
     // Guard against concurrent calls (e.g. useEffect + manual refresh button)
     const isFetchingRef = useRef(false);
 
+    const { getToken } = useAuth();
+
     const fetchInsight = async () => {
         if (!skills || skills.length === 0) return;
         if (isFetchingRef.current) return; // Prevent double-submission
@@ -24,7 +27,8 @@ export const AICareerInsight = ({ skills }: AICareerInsightProps) => {
         isFetchingRef.current = true;
         setLoading(true);
         try {
-            const data = await api.getInsights(skills);
+            const token = await getToken();
+            const data = await api.getInsights(skills, token);
             setInsight(data);
         } catch (error: unknown) {
             console.error("Failed to fetch insights", error);

@@ -214,22 +214,18 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
                     }
                     
                 return user
-            except jwt.ExpiredSignatureError:
-                raise HTTPException(status_code=401, detail="Session expired")
-            except JWTError as je:
-                raise HTTPException(status_code=401, detail=f"Invalid Clerk token: {str(je)}")
-        else:
-            # If no kid, but looks like it could be a Clerk token (e.g. from frontend)
-            pass
-    except HTTPException:
-        raise
-    except JWTError:
-        # Fall through to legacy check
-        pass
+    except jwt.ExpiredSignatureError:
+        logger.warning("Clerk token expired")
+        raise HTTPException(status_code=401, detail="Session expired")
+    except JWTError as je:
+        logger.error(f"Clerk JWT validation error: {je}")
+        raise HTTPException(status_code=401, detail=f"Invalid Clerk token: {str(je)}")
     except Exception as e:
-        logger.error(f"Clerk check exception: {type(e).__name__}: {e}")
-        
+        logger.error(f"Unexpected error in get_current_user: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error during authentication")
+ 
     # Fallback to custom JWT (Legacy)
+    logger.debug("Falling back to legacy JWT check")
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         email: str = payload.get("sub")
@@ -238,10 +234,12 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Session expired")
     except JWTError:
+        logger.warning("Legacy JWT decode failed")
         raise HTTPException(status_code=401, detail="Invalid token")
-
+ 
     user = await db.db.users.find_one({"email": email})
     if not user:
+        logger.warning(f"Legacy user not found for email: {email}")
         raise HTTPException(status_code=401, detail="User not found")
         
     return user
