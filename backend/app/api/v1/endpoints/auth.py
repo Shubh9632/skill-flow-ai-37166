@@ -202,7 +202,7 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
                     rsa_key, 
                     algorithms=["RS256"], 
                     issuer=issuer,
-                    options={"verify_aud": False, "verify_at_hash": False}
+                    options={"verify_aud": False, "verify_at_hash": False, "verify_nbf": False}
                 )
                 logger.debug("Clerk token successfully verified")
                 

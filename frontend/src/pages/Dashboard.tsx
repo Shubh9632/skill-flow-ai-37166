@@ -64,8 +64,14 @@ const Dashboard = () => {
 
         // Try to get from API first
         const token = await getToken();
-        const data = await api.getMe(token).catch(() => null);
+        console.log("Dashboard: Fetching profile from /me...");
+        const data = await api.getMe(token).catch((err) => {
+          console.error("Dashboard: /me fetch failed", err);
+          return null;
+        });
+        
         if (data) {
+          console.log("Dashboard: Profile loaded successfully");
           if (data.skills) {
             setSkills(data.skills);
           }
@@ -84,8 +90,9 @@ const Dashboard = () => {
           }
         }
       } catch (error) {
-        console.error("Failed to load profile", error);
+        console.error("Dashboard: loadProfile error", error);
       } finally {
+        console.log("Dashboard: Setting loading to false");
         setLoading(false);
       }
     };
@@ -153,12 +160,15 @@ const Dashboard = () => {
   const userName = userProfile?.full_name || user?.fullName || user?.firstName || userEmail.split("@")[0] || "User";
 
   if (!authLoaded || !userLoaded || loading) {
+    console.log("Dashboard: Showing spinner", { authLoaded, userLoaded, loading });
     return (
       <div className="flex items-center justify-center min-h-screen">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
       </div>
     );
   }
+
+  console.log("Dashboard: Rendering content");
 
   return (
     <div className="min-h-screen ai-background">

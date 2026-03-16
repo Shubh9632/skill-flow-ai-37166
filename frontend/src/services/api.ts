@@ -123,15 +123,10 @@ const getAuthHeaders = (includeAuth: boolean = true, explicitToken?: string | nu
 const handleResponse = async (response: Response) => {
   if (response.status === 401) {
     if (!response.url.includes("/auth/login") && !response.url.includes("/auth/register")) {
-      const body = await response.json().catch(() => ({ detail: "Session expired. Please login again." }));
-      const msg = body.detail || body.message || "Session expired. Please login again.";
-      const token = localStorage.getItem("token");
-      if (token) {
-        localStorage.removeItem("token");
-        if (window.location.pathname.startsWith("/dashboard") || window.location.pathname.startsWith("/profile")) {
-          window.location.href = "/auth";
-        }
-      }
+      const body = await response.json().catch(() => ({ detail: "Unauthorized access" }));
+      const msg = body.detail || body.message || "Unauthorized access";
+      
+      // We no longer force a window.location.href here to avoid conflicts with Clerk.
       const err = new Error(msg) as Error & { status: number };
       err.status = response.status;
       throw err;
@@ -260,10 +255,9 @@ export const api = {
   },
 
   analyzeSkills: async (skills: string[], token?: string | null): Promise<AnalysisResult> => {
-    // Analyze endpoint may work without auth
     const response = await fetch(`${API_BASE_URL}/api/v1/analyze`, {
       method: "POST",
-      headers: getAuthHeaders(false, token),
+      headers: getAuthHeaders(true, token),
       body: JSON.stringify({ skills }),
     });
 
