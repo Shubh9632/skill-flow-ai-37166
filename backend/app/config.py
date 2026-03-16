@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     CHAT_RPM: int = 20
     
     # Clerk Auth
-    VITE_CLERK_PUBLISHABLE_KEY: Optional[str] = None
+    CLERK_SECRET_KEY: Optional[str] = None
     CLERK_JWKS_URL: Optional[str] = None # Set in production
     CLERK_ISSUER: Optional[str] = None   # Set in production
     

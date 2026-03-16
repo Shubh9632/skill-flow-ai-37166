@@ -129,148 +129,109 @@ async def get_clerk_jwks():
     if CLERK_JWKS:
         return CLERK_JWKS
     
-    # Priority 1: Explicitly configured JWKS URL
+    # Strictly use the production settings for JWKS
     if settings.CLERK_JWKS_URL:
         try:
             async with httpx.AsyncClient() as client:
                 resp = await client.get(settings.CLERK_JWKS_URL)
                 if resp.status_code == 200:
                     CLERK_JWKS = resp.json()
+                    logger.info(f"Successfully fetched Clerk JWKS. Found {len(CLERK_JWKS.get('keys', []))} keys.")
                     return CLERK_JWKS
+                else:
+                    logger.error(f"Failed to fetch Clerk JWKS from {settings.CLERK_JWKS_URL}: {resp.status_code}")
         except Exception as e:
-            logger.error(f"Error fetching Clerk JWKS from {settings.CLERK_JWKS_URL}: {e}")
-
-    # Priority 2: Derive from Publishable Key (Legacy/Auto)
-    pk = settings.VITE_CLERK_PUBLISHABLE_KEY or os.getenv("CLERK_PUBLISHABLE_KEY") or ""
-    if pk.startswith("pk_test_") or pk.startswith("pk_live_"):
-        try:
-            parts = pk.split("_")
-            if len(parts) >= 3:
-                b64_str = parts[2]
-                b64_str += "=" * ((4 - len(b64_str) % 4) % 4)
-                domain = base64.b64decode(b64_str).decode("utf-8")
-                if domain.endswith("$"):
-                    domain = domain[:-1]
-                url = f"https://{domain}/.well-known/jwks.json"
-                logger.info(f"Derived Clerk JWKS URL: {url} from PK: {pk[:10]}...")
-                async with httpx.AsyncClient() as client:
-                    resp = await client.get(url)
-                    if resp.status_code == 200:
-                        CLERK_JWKS = resp.json()
-                        logger.info(f"Successfully fetched Clerk JWKS. Found {len(CLERK_JWKS.get('keys', []))} keys.")
-                        return CLERK_JWKS
-                    else:
-                        logger.error(f"Failed to fetch Clerk JWKS from {url}: {resp.status_code}")
-        except Exception as e:
-            logger.error(f"Error fetching Clerk JWKS from derived URL: {e}")
+            logger.error(f"Error fetching Clerk JWKS: {e}")
     else:
-        logger.warning(f"No valid Clerk Publishable Key found in settings. Key starts with: {pk[:5] if pk else 'None'}")
+        logger.warning("CLERK_JWKS_URL not configured. Backend will be unable to verify Clerk tokens.")
     return None
 
 
 async def get_current_user(authorization: Optional[str] = Header(None)):
     if not authorization or not authorization.startswith("Bearer "):
         logger.warning(f"Invalid Authorization header: {authorization[:20] if authorization else 'None'}...")
-        raise HTTPException(status_code= status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid token")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid token")
     
     token = authorization.split(" ")[1]
     
-    # Check if it's a Clerk token
     try:
+        # Step 1: Decode header to get kid and alg
         unverified_header = jwt.get_unverified_header(token)
-        logger.info(f"Token Header: {unverified_header} | Token Start: {token[:15]}...")
-        
-        # Clerk tokens use RS256. Legacy uses HS256.
         alg = unverified_header.get("alg")
         kid = unverified_header.get("kid")
         
-        if alg == "RS256" or kid:
-            logger.info(f"Attempting Clerk verification (alg={alg}, kid={kid})")
-            jwks = await get_clerk_jwks()
-            if not jwks:
-                logger.error("Clerk JWKS not available. Check VITE_CLERK_PUBLISHABLE_KEY or CLERK_JWKS_URL.")
-                # We don't raise 500 here to allow fallback if somehow relevant, 
-                # but usually this is a fatal config error for Clerk apps.
-            else:
-                keys = jwks.get("keys", [])
-                rsa_key = None
-                
-                if kid:
-                    rsa_key = next((k for k in keys if k.get("kid") == kid), None)
-                elif keys:
-                    # Fallback: try the first key if kid is missing but it's RS256
-                    rsa_key = keys[0]
-                    logger.info("No kid in header, trying first key in JWKS")
-
-                if rsa_key:
-                    try:
-                        issuer = settings.CLERK_ISSUER
-                        payload = jwt.decode(
-                            token, 
-                            rsa_key, 
-                            algorithms=["RS256"], 
-                            issuer=issuer,
-                            options={
-                                "verify_aud": False, 
-                                "verify_at_hash": False, 
-                                "verify_nbf": False,
-                                "verify_iss": bool(issuer)
-                            }
-                        )
-                        logger.info("Clerk token verified successfully")
-                        
-                        email = payload.get("email") or payload.get("primary_email_address")
-                        clerk_id = payload.get("sub")
-                        
-                        user = await db.db.users.find_one({"clerk_id": clerk_id})
-                        if not user and email:
-                            user = await db.db.users.find_one({"email": email})
-                            if user:
-                                await db.db.users.update_one({"_id": user["_id"]}, {"$set": {"clerk_id": clerk_id}})
-                        
-                        if not user:
-                            logger.info(f"Auto-creating user object for: {email or clerk_id}")
-                            return {
-                                "_id": clerk_id,
-                                "clerk_id": clerk_id,
-                                "email": email or f"{clerk_id}@clerk.user",
-                                "skills": [],
-                                "profile": {},
-                                "created_at": datetime.now(timezone.utc)
-                            }
-                        return user
-                    except jwt.ExpiredSignatureError:
-                        logger.warning("Clerk token expired")
-                        raise HTTPException(status_code=401, detail="Session expired")
-                    except JWTError as je:
-                        logger.error(f"Clerk JWT validation error: {je}")
-                        # If Clerk verification fails, we should NOT fallback to legacy if it was clearly a Clerk token
-                        raise HTTPException(status_code=401, detail=f"Invalid Clerk token: {str(je)}")
-                else:
-                    logger.warning(f"No matching RSA key found for kid={kid}")
-    except Exception as e:
-        if isinstance(e, HTTPException):
-            raise e
-        logger.debug(f"Pre-verification check failed: {e}")
-  
-    # Fallback to custom JWT (Legacy)
-    logger.info("Falling back to legacy JWT verification")
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        email: str = payload.get("sub")
-        if email is None:
-            raise HTTPException(status_code=401, detail="Legacy token missing sub")
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Session expired")
-    except JWTError as je:
-        logger.warning(f"Legacy JWT verification failed: {je}")
-        raise HTTPException(status_code=401, detail="Invalid token")
- 
-    user = await db.db.users.find_one({"email": email})
-    if not user:
-        logger.warning(f"Legacy user not found for email: {email}")
-        raise HTTPException(status_code=401, detail="User not found")
+        # Clerk tokens MUST use RS256 in production
+        if alg != "RS256":
+            logger.warning(f"Token rejected: Unexpected algorithm {alg}. Expected RS256.")
+            raise HTTPException(status_code=401, detail="Invalid token algorithm")
+            
+        # Step 2: Fetch JWKS
+        jwks = await get_clerk_jwks()
+        if not jwks:
+            logger.error("Authentication failed: Clerk JWKS not available")
+            raise HTTPException(status_code=500, detail="Authentication service misconfigured")
+            
+        # Step 3: Find the RSA key
+        rsa_key = None
+        if kid:
+            rsa_key = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+        elif jwks.get("keys"):
+            rsa_key = jwks["keys"][0] # Fallback to first key if kid missing
+            
+        if not rsa_key:
+            logger.error(f"Failed to verify token: Key ID {kid} not found in JWKS")
+            raise HTTPException(status_code=401, detail="Invalid token key")
+            
+        # Step 4: Verify signature and decode payload
+        payload = jwt.decode(
+            token, 
+            rsa_key, 
+            algorithms=["RS256"], 
+            issuer=settings.CLERK_ISSUER,
+            options={
+                "verify_aud": False, 
+                "verify_at_hash": False, 
+                "verify_nbf": False,  # Handle clock skew
+                "verify_iss": bool(settings.CLERK_ISSUER)
+            }
+        )
         
+        user_id = payload.get("sub")
+        email = payload.get("email") or payload.get("primary_email_address")
+        
+        logger.info(f"Clerk JWT verified successfully for user_id: {user_id}")
+        
+        # Step 5: Resolve user record in MongoDB
+        user = await db.db.users.find_one({"clerk_id": user_id})
+        if not user and email:
+            user = await db.db.users.find_one({"email": email})
+            if user:
+                # Link legacy record to Clerk ID
+                await db.db.users.update_one({"_id": user["_id"]}, {"$set": {"clerk_id": user_id}})
+        
+        if not user:
+            # Create minimal in-memory user object for first-time login
+            user = {
+                "_id": user_id,
+                "clerk_id": user_id,
+                "email": email or f"{user_id}@clerk.user",
+                "skills": [],
+                "profile": {},
+                "created_at": datetime.now(timezone.utc)
+            }
+            
+        return user
+        
+    except jwt.ExpiredSignatureError:
+        logger.warning("Clerk token has expired")
+        raise HTTPException(status_code=401, detail="Session expired")
+    except JWTError as e:
+        logger.error(f"Clerk JWT verification failed: {e}")
+        raise HTTPException(status_code=401, detail=f"Invalid token: {str(e)}")
+    except Exception as e:
+        if isinstance(e, HTTPException): raise e
+        logger.error(f"Unexpected error in auth dependency: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error during authentication")
     return user
 
 # --- Routes ---

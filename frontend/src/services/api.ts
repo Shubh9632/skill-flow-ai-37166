@@ -218,13 +218,9 @@ export const api = {
     formData.append("file", file);
     formData.append("type", type);
 
-    const headers: HeadersInit = {};
-    const finalToken = getAuthToken(token);
-    if (finalToken) headers["Authorization"] = `Bearer ${finalToken}`;
-
     const response = await fetch(`${API_BASE_URL}/api/v1/auth/me/upload`, {
       method: "POST",
-      headers,
+      headers: getAuthHeaders(true, token),
       body: formData,
     });
     return handleResponse(response);
@@ -236,9 +232,7 @@ export const api = {
 
     const response = await fetch(`${API_BASE_URL}/api/v1/skills/extract-from-resume`, {
       method: "POST",
-      headers: {
-        "Authorization": `Bearer ${token || getAuthToken()}`
-      },
+      headers: getAuthHeaders(true, token),
       body: formData,
     });
     return handleResponse(response);
@@ -357,13 +351,9 @@ export const api = {
   },
 
   chat: async (messages: { role: string; content: string }[], token?: string | null): Promise<{ reply: string; jobs?: unknown[] }> => {
-    const headers = getAuthHeaders(false);
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
     const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
       method: "POST",
-      headers,
+      headers: getAuthHeaders(true, token),
       body: JSON.stringify({ messages, role_override: null }),
     });
     return handleResponse(response);
