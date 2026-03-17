@@ -283,6 +283,7 @@ export const api = {
   getJobs: async (
     tags: string[],
     filters: Record<string, string | number | boolean | undefined | null> = {},
+    token?: string | null,
     page = 1,
     limit = 30
   ): Promise<JobsResponse> => {
@@ -299,7 +300,7 @@ export const api = {
 
     // Jobs endpoint may work without auth
     const response = await fetch(`${API_BASE_URL}/api/v1/jobs?${params}`, {
-      headers: getAuthHeaders(false),
+      headers: getAuthHeaders(true, token),
     });
     return handleResponse(response);
   },
@@ -321,6 +322,7 @@ export const api = {
   getJobsByRole: async (
     role: string,
     filters: Record<string, string | number | boolean | undefined | null> = {},
+    token?: string | null,
     page = 1,
     limit = 30
   ): Promise<JobsResponse> => {
@@ -336,7 +338,7 @@ export const api = {
     }
 
     const response = await fetch(`${API_BASE_URL}/api/v1/jobs/live/by-role?${params}`, {
-      headers: getAuthHeaders(false),
+      headers: getAuthHeaders(true, token),
     });
     return handleResponse(response);
   },

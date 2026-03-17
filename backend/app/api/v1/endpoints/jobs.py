@@ -10,6 +10,7 @@ import re
 
 from app.database import db
 from app.services.scrape_service import upsert_internshala_jobs
+from app.api.v1.endpoints.auth import get_current_user
 from app.config import settings
 
 router = APIRouter()
@@ -206,19 +207,19 @@ async def search_jobs_by_role(
     limit: int = 30
 ):
     if not settings.RAPIDAPI_KEY:
-        logger.warning("RAPIDAPI_KEY not set")
-        return {"items": [], "page": page, "limit": limit, "total": 0}
+        logger.error("RAPIDAPI_KEY is not set. Job search functionality is limited.")
+        raise HTTPException(
+            status_code=403, 
+            detail="Job Search service (RapidAPI) is not configured on the backend. Please set RAPIDAPI_KEY."
+        )
     
     try:
         # Construct JSearch Query
         query_parts = [role.lower()]
         
-        # Internship Priority
+        # Internship Priority - Relaxed query to find more results
         if prefer_internships:
             query_parts.append("internship")
-            query_parts.append("intern")
-        else:
-            query_parts.append("jobs")
 
         if q:
             query_parts.append(q)
@@ -411,6 +412,7 @@ async def get_jobs(
 @router.get("/jobs/live/by-role", response_model=dict)
 async def get_jobs_by_role(
     role: str = Query(..., description="Role to search for"),
+    user: dict = Depends(get_current_user),
     q: Optional[str] = Query(None),
     type: Optional[str] = Query("both"),
     employment: Optional[str] = Query(None),

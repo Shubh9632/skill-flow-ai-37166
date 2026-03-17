@@ -11,6 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Search, Filter, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
+import { useAuth } from "@clerk/clerk-react";
 
 import { Switch } from "@/components/ui/switch";
 
@@ -27,6 +28,7 @@ interface JobsListProps {
 export const JobsList = ({ skills, role, preferences, userCountry }: JobsListProps) => {
     const { toast } = useToast();
     const [searchParams, setSearchParams] = useSearchParams();
+    const { getToken } = useAuth(); // ADDED: Access Clerk getToken
 
     const [jobs, setJobs] = useState<Job[]>([]);
     const [loading, setLoading] = useState(false);
@@ -84,6 +86,7 @@ export const JobsList = ({ skills, role, preferences, userCountry }: JobsListPro
         if (loading) return; // Prevent concurrent fetches from rapid filter changes
         setLoading(true);
         try {
+            const token = await getToken(); // ADDED: Get Clerk token
             const apiFilters = {
                 ...debouncedFilters,
                 salary_min: debouncedFilters.salary_min ? parseInt(debouncedFilters.salary_min) : undefined,
@@ -93,9 +96,9 @@ export const JobsList = ({ skills, role, preferences, userCountry }: JobsListPro
 
             let response;
             if (role) {
-                response = await api.getJobsByRole(role, apiFilters);
+                response = await api.getJobsByRole(role, apiFilters, token);
             } else {
-                response = await api.getJobs(skills, apiFilters);
+                response = await api.getJobs(skills, apiFilters, token);
             }
             setJobs(response.items || []);
         } catch (error: unknown) {

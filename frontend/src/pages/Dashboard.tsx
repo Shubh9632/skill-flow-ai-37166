@@ -252,7 +252,18 @@ const Dashboard = () => {
 
                 {/* Role Compatibility Cards */}
                 <div>
-                  <h2 className="font-heading text-2xl mb-4">Top Matching Roles</h2>
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="font-heading text-2xl">Top Matching Roles</h2>
+                    <Button 
+                      variant="ghost" 
+                      size="sm" 
+                      onClick={() => window.open(`${import.meta.env.VITE_API_BASE_URL}/api/v1/debug/status`, '_blank')}
+                      className="text-xs text-muted-foreground hover:text-primary transition-colors h-7 gap-1"
+                    >
+                      <Loader2 className="w-3 h-3" />
+                      System Status
+                    </Button>
+                  </div>
                   <div className="grid md:grid-cols-2 gap-4">
                     {analysisResults.roleMatches.map((role: UIRoleMatch) => (
                       <RoleCard
