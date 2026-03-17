@@ -270,7 +270,13 @@ async def search_jobs_by_role(
                 timeout=15.0
             )
             
-            if response.status_code != 200:
+            if response.status_code == 429:
+                logger.error(f"JSearch API rate limit exceeded: {response.text}")
+                raise HTTPException(status_code=429, detail="Job Search API quota exceeded. Please try again later.")
+            elif response.status_code in [401, 403]:
+                logger.error(f"JSearch API unauthorized: {response.status_code} - {response.text}")
+                raise HTTPException(status_code=403, detail="Job Search API key is invalid or unauthorized.")
+            elif response.status_code != 200:
                 logger.error(f"JSearch API error: {response.status_code} {response.text}")
                 raise HTTPException(status_code=502, detail="Upstream API failure")
                 

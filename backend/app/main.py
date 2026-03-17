@@ -52,6 +52,7 @@ from app.api.v1.endpoints import analyze as analyze_endpoints
 from app.api.v1.endpoints import insights as insights_endpoints
 from app.api.v1.endpoints import chat as chat_endpoints
 from app.api.v1.endpoints import skills as skills_endpoints
+from app.api.v1.endpoints import debug as debug_endpoints
 
 
 # Ensure uploads directory exists
@@ -90,6 +91,12 @@ app.include_router(
     skills_endpoints.router,
     prefix="/api/v1",
     tags=["skills"]
+)
+
+app.include_router(
+    debug_endpoints.router,
+    prefix="/api/v1/debug",
+    tags=["debug"]
 )
 
 # Exception handlers
