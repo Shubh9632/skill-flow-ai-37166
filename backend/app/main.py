@@ -30,15 +30,13 @@ app = FastAPI(
 )
 
 # --- Standardized CORS Configuration ---
-# Fixed: defined immediately after app instance and before any routes
-# Added dynamic origins from settings.FRONTEND_URL
 raw_origins = settings.FRONTEND_URL.split(",")
 origins = [origin.strip() for origin in raw_origins if origin.strip()]
 
-# Add specific Vercel and local origins if they aren't already included
 if "https://skill-flow-ai-37166.vercel.app" not in origins:
     origins.append("https://skill-flow-ai-37166.vercel.app")
 
+# Standard middleware for normal flow
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -48,7 +46,30 @@ app.add_middleware(
     expose_headers=["*"],
 )
 
-# --- Router Imports (Must be after middleware setup) ---
+# Custom middleware to GUARANTEE CORS headers even on 500 errors
+@app.middleware("http")
+async def add_cors_header(request: Request, call_next):
+    response = None
+    try:
+        response = await call_next(request)
+    except Exception as e:
+        logger.error(f"Middleware caught unhandled exception: {e}", exc_info=True)
+        response = JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error (Middleware catch)"}
+        )
+    
+    # Force CORS headers on all responses if origin matches or for simplicity in debug
+    origin = request.headers.get("origin")
+    if origin in origins or "*" in origins:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Allow-Methods"] = "*"
+        response.headers["Access-Control-Allow-Headers"] = "*"
+    
+    return response
+
+# --- Router Imports ---
 from app.api.v1.endpoints import jobs as jobs_endpoints
 from app.api.v1.endpoints import auth as auth_endpoints
 from app.api.v1.endpoints import analyze as analyze_endpoints
@@ -57,7 +78,6 @@ from app.api.v1.endpoints import chat as chat_endpoints
 from app.api.v1.endpoints import skills as skills_endpoints
 from app.api.v1.endpoints import debug as debug_endpoints
 
-
 # Ensure uploads directory exists
 os.makedirs("uploads", exist_ok=True)
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
@@ -65,46 +85,18 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 logger.info(f"CORS allowed origins: {origins}")
 
 # Include API routers
-app.include_router(
-    jobs_endpoints.router,
-    prefix="/api/v1",
-    tags=["jobs"]
-)
-app.include_router(
-    auth_endpoints.router,
-    prefix="/api/v1/auth",
-    tags=["auth"]
-)
-app.include_router(
-    analyze_endpoints.router,
-    prefix="/api/v1",
-    tags=["analyze"]
-)
-app.include_router(
-    insights_endpoints.router,
-    prefix="/api/v1",
-    tags=["insights"]
-)
-app.include_router(
-    chat_endpoints.router,
-    prefix="/api/v1",
-    tags=["chat"]
-)
-app.include_router(
-    skills_endpoints.router,
-    prefix="/api/v1",
-    tags=["skills"]
-)
-
-app.include_router(
-    debug_endpoints.router,
-    prefix="/api/v1/debug",
-    tags=["debug"]
-)
+app.include_router(jobs_endpoints.router, prefix="/api/v1", tags=["jobs"])
+app.include_router(auth_endpoints.router, prefix="/api/v1/auth", tags=["auth"])
+app.include_router(analyze_endpoints.router, prefix="/api/v1", tags=["analyze"])
+app.include_router(insights_endpoints.router, prefix="/api/v1", tags=["insights"])
+app.include_router(chat_endpoints.router, prefix="/api/v1", tags=["chat"])
+app.include_router(skills_endpoints.router, prefix="/api/v1", tags=["skills"])
+app.include_router(debug_endpoints.router, prefix="/api/v1/debug", tags=["debug"])
 
 # Exception handlers
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    logger.warning(f"Validation error on {request.url.path}: {exc.errors()}")
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={"detail": exc.errors(), "body": exc.body},
@@ -112,7 +104,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    logger.error(f"Global exception on {request.method} {request.url.path}: {exc}", exc_info=True)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": "Internal server error"},
