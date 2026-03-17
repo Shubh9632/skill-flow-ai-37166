@@ -252,16 +252,19 @@ async def search_jobs_by_role(
         if remote_only:
             params["remote_jobs_only"] = "true"
             
-        # Map Employment Types
+        # Map Employment Types - Relaxed
         if employment:
             params["employment_types"] = employment.upper()
-        elif prefer_internships:
-             params["employment_types"] = "INTERN"
+        # Removed strict INTERN forcing to increase result yield
 
         headers = {
             "X-RapidAPI-Key": settings.RAPIDAPI_KEY,
             "X-RapidAPI-Host": settings.RAPIDAPI_HOST
         }
+
+        # Deep Logging for Debugging (Masking Key)
+        safe_headers = {k: ("*" * 8 if k.lower() == "x-rapidapi-key" else v) for k, v in headers.items()}
+        logger.info(f"JSearch Request: query='{query_str}', params={params}, headers={safe_headers}")
 
         async with httpx.AsyncClient() as client:
             response = await client.get(
@@ -283,6 +286,7 @@ async def search_jobs_by_role(
                 
             data = response.json()
             jsearch_items = data.get("data", [])
+            logger.info(f"JSearch returned {len(jsearch_items)} results")
             
             items = []
             for item in jsearch_items:

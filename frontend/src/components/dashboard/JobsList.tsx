@@ -331,13 +331,21 @@ export const JobsList = ({ skills, role, preferences, userCountry }: JobsListPro
                     <p className="text-muted-foreground mb-4">
                         {!role
                             ? "Analyze your skills to see relevant job opportunities"
-                            : "No jobs found matching your filters."}
+                            : "No jobs found matching your filters. Try relaxing your location or 'Internships first' toggle."}
                     </p>
-                    {role && (
-                        <Button variant="link" onClick={clearFilters}>
-                            Clear Filters
-                        </Button>
-                    )}
+                    <div className="flex flex-col items-center gap-2">
+                        {role && (
+                            <Button variant="outline" size="sm" onClick={() => void fetchJobs()} className="gap-2">
+                                <Search className="w-4 h-4" />
+                                Retry Search
+                            </Button>
+                        )}
+                        {role && (
+                            <Button variant="link" size="sm" onClick={clearFilters}>
+                                Clear All Filters
+                            </Button>
+                        )}
+                    </div>
                 </div>
             )}
         </Card>
