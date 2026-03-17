@@ -30,11 +30,11 @@ app = FastAPI(
 )
 
 # --- Standardized CORS Configuration ---
-raw_origins = settings.FRONTEND_URL.split(",")
-origins = [origin.strip() for origin in raw_origins if origin.strip()]
-
-if "https://skill-flow-ai-37166.vercel.app" not in origins:
-    origins.append("https://skill-flow-ai-37166.vercel.app")
+origins = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "https://skill-flow-ai-37166.vercel.app"
+]
 
 # Standard middleware for normal flow
 app.add_middleware(
@@ -43,31 +43,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["*"],
 )
-
-# Custom middleware to GUARANTEE CORS headers even on 500 errors
-@app.middleware("http")
-async def add_cors_header(request: Request, call_next):
-    response = None
-    try:
-        response = await call_next(request)
-    except Exception as e:
-        logger.error(f"Middleware caught unhandled exception: {e}", exc_info=True)
-        response = JSONResponse(
-            status_code=500,
-            content={"detail": "Internal server error (Middleware catch)"}
-        )
-    
-    # Force CORS headers on all responses if origin matches or for simplicity in debug
-    origin = request.headers.get("origin")
-    if origin in origins or "*" in origins:
-        response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Allow-Methods"] = "*"
-        response.headers["Access-Control-Allow-Headers"] = "*"
-    
-    return response
 
 # --- Router Imports ---
 from app.api.v1.endpoints import jobs as jobs_endpoints
@@ -104,6 +80,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
+    print("🔥 ERROR:", str(exc)) # Log to stdout for Render
     logger.error(f"Global exception on {request.method} {request.url.path}: {exc}", exc_info=True)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

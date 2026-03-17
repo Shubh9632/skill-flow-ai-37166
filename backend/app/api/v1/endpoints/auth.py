@@ -1,4 +1,5 @@
-from fastapi import APIRouter, HTTPException, Depends, Header, UploadFile, File, Form, status
+from jose import jwt, JWTError, ExpiredSignatureError
+from fastapi import APIRouter, HTTPException, Depends, Header, UploadFile, File, Form, status, Request
 from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional, Dict
 from datetime import datetime, timezone, timedelta
@@ -10,7 +11,6 @@ import base64
 import httpx
 import logging
 from passlib.context import CryptContext
-from jose import jwt, JWTError
 import time
 
 from app.database import db, get_db
@@ -132,53 +132,62 @@ async def get_clerk_jwks():
     now = time.time()
     # Cache hit: Only fetch if None OR older than 10 mins (600s)
     if JWKS_CACHE is not None and (now - JWKS_LAST_FETCH) < 600:
+        logger.info("Using cached JWKS")
         return JWKS_CACHE
     
     # Cache miss or expired: Attempt fetch
     if settings.CLERK_JWKS_URL:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
+                logger.info(f"Fetching JWKS from {settings.CLERK_JWKS_URL}")
                 resp = await client.get(settings.CLERK_JWKS_URL)
                 if resp.status_code == 200:
                     data = resp.json()
                     if isinstance(data, dict) and "keys" in data:
                         JWKS_CACHE = data
                         JWKS_LAST_FETCH = now
-                        logger.info(f"Successfully fetched Clerk JWKS. Found {len(JWKS_CACHE.get('keys', []))} keys.")
+                        logger.info(f"JWKS loaded successfully. Found {len(JWKS_CACHE['keys'])} keys.")
                         return JWKS_CACHE
                     else:
-                        logger.error(f"Clerk JWKS response format invalid: {data}")
+                        logger.error(f"Invalid JWKS format: Missing 'keys' key in response")
+                        if JWKS_CACHE:
+                             logger.info("Returning stale JWKS cache due to invalid fresh format")
+                             return JWKS_CACHE
+                        raise HTTPException(500, "Invalid JWKS format from provider")
                 else:
-                    logger.error(f"Failed to fetch Clerk JWKS from {settings.CLERK_JWKS_URL}: {resp.status_code}")
+                    logger.error(f"Failed to fetch Clerk JWKS: {resp.status_code}")
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"Error fetching Clerk JWKS: {e}")
     else:
-        logger.warning("CLERK_JWKS_URL not configured. Clerk RS256 tokens cannot be verified.")
+        logger.warning("CLERK_JWKS_URL not configured.")
     
-    # Fail-safe: If fetch failed but we have a stale cache, use it
-    if JWKS_CACHE is not None:
-        logger.info("Using stale JWKS cache as fallback")
+    # Fallback: If fetch failed but we have a cache, use it
+    if JWKS_CACHE:
+        logger.info("Returning stale JWKS cache as fallback")
         return JWKS_CACHE
         
-    # Worst case: No cache and fetch failed
-    return None
+    # Final Fail: No cache and fetch failed
+    raise HTTPException(500, "JWKS unavailable")
 
 
-async def get_current_user(authorization: Optional[str] = Header(None)):
+async def get_current_user(request: Request):
     """
     FastAPI dependency that verifies the JWT (Clerk RS256 or Local HS256) and returns a user record.
     Returns 401 if token is missing or invalid.
     """
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, 
-            detail="Missing or invalid Authorization header"
-        )
-    
-    token = authorization.split(" ")[1]
-    
     try:
-        # Step 1: Detect Token Type
+        # 1. Extract Token
+        auth_header = request.headers.get("Authorization")
+        if not auth_header or not auth_header.startswith("Bearer "):
+            logger.warning("Auth failed: Missing/Invalid Authorization header")
+            raise HTTPException(status_code=401, detail="Missing or invalid token")
+        
+        token = auth_header.split(" ")[1]
+        logger.info("Token received")
+        
+        # 2. Extract Token Type
         unverified_header = jwt.get_unverified_header(token)
         alg = unverified_header.get("alg", "HS256")
         
@@ -189,21 +198,21 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
         # --- Case A: Clerk RS256 Token ---
         if alg == "RS256":
             kid = unverified_header.get("kid")
+            if not kid:
+                raise HTTPException(401, "Missing kid in token header")
+
             jwks = await get_clerk_jwks()
-            if not jwks:
-                logger.error("Auth config error: CLERK_JWKS_URL is missing or unreachable and no cache exists")
-                raise HTTPException(status_code=503, detail="Authentication service unavailable")
-                
-            rsa_key = None
-            if kid:
-                rsa_key = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
-            elif jwks.get("keys"):
-                rsa_key = jwks["keys"][0]
-                
+            # Note: get_clerk_jwks raises 500 if unavailable
+            
+            # 3. Key Matching
+            rsa_key = next((k for k in jwks["keys"] if k.get("kid") == kid), None)
             if not rsa_key:
                 logger.error(f"Verification failed: Key ID {kid} not found in Clerk JWKS")
-                raise HTTPException(status_code=401, detail="Invalid token signing key")
+                raise HTTPException(status_code=401, detail="Public key not found")
+            
+            logger.info("Key matched")
                 
+            # 4. Decode JWT
             payload = jwt.decode(
                 token, 
                 rsa_key, 
@@ -217,6 +226,7 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
                 },
                 leeway=10
             )
+            logger.info("JWT decoded")
             user_id = payload.get("sub")
             email = payload.get("email") or payload.get("primary_email_address")
 
@@ -228,18 +238,17 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
                 algorithms=[ALGORITHM],
                 options={"verify_aud": False}
             )
+            logger.info("JWT (Local) decoded")
             email = payload.get("sub")
             user_id = None # Local tokens use email as key
             
         if not email and not user_id:
             raise HTTPException(status_code=401, detail="Malformed token: missing identifier")
 
-        logger.info(f"JWT verified successfully (alg={alg})")
-        
-        # Step 5: Resolve user record in MongoDB
+        # Resolve user record in MongoDB
         database = await get_db()
         if database is None:
-            # Emergency Recovery Fallback (In-memory user)
+            logger.warning("DB unavailable during auth, returning in-memory fallback user")
             return {
                 "_id": str(user_id or email),
                 "clerk_id": user_id,
@@ -262,8 +271,8 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
             user = await users_col.find_one({"email": email})
             
         if not user:
-            # Graceful handle for non-existent users
-            if user_id: # Clerk registering on-first-login
+            # Graceful handle for non-existent users (e.g. first login)
+            if user_id:
                 return {
                     "_id": str(user_id),
                     "clerk_id": user_id,
@@ -276,13 +285,18 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
             
         return user
         
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Session expired")
-    except (JWTError, Exception) as e:
-        if isinstance(e, HTTPException):
-            raise e
-        logger.error(f"Auth crash: {type(e).__name__}: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=401, detail="Invalid authentication token")
+    except ExpiredSignatureError:
+        logger.warning("Token expired")
+        raise HTTPException(status_code=401, detail="Token expired")
+    except JWTError:
+        logger.warning("Invalid token structure or signature")
+        raise HTTPException(status_code=401, detail="Invalid token")
+    except HTTPException:
+        # Pass through expected 401s and 500s from inside
+        raise
+    except Exception as e:
+        logger.error(f"Auth internal error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Auth internal error: {str(e)}")
 
 # --- Routes ---
 
