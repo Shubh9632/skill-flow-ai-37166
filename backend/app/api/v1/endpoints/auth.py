@@ -11,8 +11,9 @@ import httpx
 import logging
 from passlib.context import CryptContext
 from jose import jwt, JWTError
+import time
 
-from app.database import db
+from app.database import db, get_db
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -122,29 +123,41 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
-CLERK_JWKS = None
+JWKS_CACHE = None
+JWKS_LAST_FETCH = 0
 
 async def get_clerk_jwks():
-    global CLERK_JWKS
-    if CLERK_JWKS:
-        return CLERK_JWKS
+    global JWKS_CACHE, JWKS_LAST_FETCH
     
-    # Strictly use the production settings for JWKS
+    now = time.time()
+    # Cache hit: Only fetch if None OR older than 10 mins (600s)
+    if JWKS_CACHE is not None and (now - JWKS_LAST_FETCH) < 600:
+        return JWKS_CACHE
+    
+    # Cache miss or expired: Attempt fetch
     if settings.CLERK_JWKS_URL:
         try:
             async with httpx.AsyncClient() as client:
                 resp = await client.get(settings.CLERK_JWKS_URL)
                 if resp.status_code == 200:
-                    CLERK_JWKS = resp.json()
-                    logger.info(f"Successfully fetched Clerk JWKS. Found {len(CLERK_JWKS.get('keys', []))} keys.")
-                    return CLERK_JWKS
+                    JWKS_CACHE = resp.json()
+                    JWKS_LAST_FETCH = now
+                    logger.info(f"Successfully fetched Clerk JWKS. Found {len(JWKS_CACHE.get('keys', []))} keys.")
+                    return JWKS_CACHE
                 else:
                     logger.error(f"Failed to fetch Clerk JWKS from {settings.CLERK_JWKS_URL}: {resp.status_code}")
         except Exception as e:
             logger.error(f"Error fetching Clerk JWKS: {e}")
     else:
         logger.warning("CLERK_JWKS_URL not configured. Backend will be unable to verify Clerk tokens.")
-    return None
+    
+    # Fail-safe: If fetch failed but we have a stale cache, use it
+    if JWKS_CACHE is not None:
+        logger.info("Using stale JWKS cache as fallback")
+        return JWKS_CACHE
+        
+    # Worst case: No cache and fetch failed
+    raise HTTPException(status_code=503, detail="Authentication service (JWKS) unavailable")
 
 
 async def get_current_user(authorization: Optional[str] = Header(None)):
@@ -201,7 +214,8 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
                 "verify_at_hash": False, 
                 "verify_nbf": False,  # Handle clock skew robustness
                 "verify_iss": bool(settings.CLERK_ISSUER)
-            }
+            },
+            leeway=10
         )
         
         user_id = payload.get("sub")
@@ -211,27 +225,29 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
             logger.error("Verification failed: Token missing 'sub' claim")
             raise HTTPException(status_code=401, detail="Malformed token: missing subject")
 
-        logger.info(f"JWT verified successfully for user_id: {user_id}")
+        logger.info("JWT verified successfully")
         
         # Step 5: Resolve or Create user record in MongoDB
-        # Using database.db.users via the initialized 'db' object from app.database
-        if db.db is None:
+        # Using database.get_db() for safer access
+        database = await get_db()
+        if database is None:
             logger.error("Database connection missing during auth")
             # Fallback to in-memory pseudo-user to prevent 500 if DB is briefly down
             return {
-                "_id": user_id,
+                "_id": str(user_id),
                 "clerk_id": user_id,
                 "email": email or "user@clerk.local",
                 "skills": [],
                 "profile": {}
             }
-
-        user = await db.db.users.find_one({"clerk_id": user_id})
+        
+        users_col = database.users
+        user = await users_col.find_one({"clerk_id": user_id})
         if not user and email:
             # Fallback to email search (legacy migration)
-            user = await db.db.users.find_one({"email": email})
+            user = await users_col.find_one({"email": email})
             if user:
-                await db.db.users.update_one({"_id": user["_id"]}, {"$set": {"clerk_id": user_id}})
+                await users_col.update_one({"_id": user["_id"]}, {"$set": {"clerk_id": user_id}})
         
         if not user:
             # First-time Clerk login (automatic registration)
@@ -267,8 +283,12 @@ async def register(request: SignupRequest):
     if len(request.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
+    database = await get_db()
+    if database is None:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+        
     # Check existing
-    existing = await db.db.users.find_one({"email": request.email.lower()})
+    existing = await database.users.find_one({"email": request.email.lower()})
     if existing:
         raise HTTPException(status_code=409, detail="Email already registered")
     
@@ -288,7 +308,7 @@ async def register(request: SignupRequest):
         "created_at": datetime.now(timezone.utc),
         "updated_at": datetime.now(timezone.utc)
     }
-    await db.db.users.insert_one(new_user)
+    await database.users.insert_one(new_user)
     
     # Generate token
     access_token = create_access_token(
@@ -299,7 +319,11 @@ async def register(request: SignupRequest):
 
 @router.post("/login", response_model=Token)
 async def login(request: LoginRequest):
-    user = await db.db.users.find_one({"email": request.email.lower()})
+    database = await get_db()
+    if database is None:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+        
+    user = await database.users.find_one({"email": request.email.lower()})
     if not user or not verify_password(request.password, user.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     
@@ -335,8 +359,12 @@ async def update_skills(request: UpdateSkillsRequest, user: dict = Depends(get_c
         if len(s) > 30:
              raise HTTPException(status_code=400, detail=f"Skill '{s}' is too long (max 30 chars)")
 
+    database = await get_db()
+    if database is None:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+        
     # Update both user.skills and profile.skills (mirroring)
-    await db.db.users.update_one(
+    await database.users.update_one(
         {"_id": user["_id"]},
         {
             "$set": {
@@ -355,8 +383,12 @@ async def update_profile(request: UpdateProfileRequest, user: dict = Depends(get
         
     profile_data = request.dict()
     
+    database = await get_db()
+    if database is None:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+        
     # Update profile
-    await db.db.users.update_one(
+    await database.users.update_one(
         {"_id": user["_id"]},
         {
             "$set": {
@@ -396,9 +428,13 @@ async def upload_file(
     # Construct URL from BACKEND_URL env var (set in production)
     url = f"{BACKEND_URL}/uploads/{filename}"
     
+    database = await get_db()
+    if database is None:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+        
     # Update user profile
     field = "avatar_url" if type == "avatar" else "resume_url"
-    await db.db.users.update_one(
+    await database.users.update_one(
         {"_id": user["_id"]},
         {"$set": {f"profile.{field}": url}}
     )

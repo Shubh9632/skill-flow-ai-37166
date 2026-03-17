@@ -8,10 +8,11 @@ import httpx
 import urllib.parse
 import re
 
-from app.database import db
+from app.database import db, get_db
 from app.services.scrape_service import upsert_internshala_jobs
 from app.api.v1.endpoints.auth import get_current_user
 from app.config import settings
+from app.services.gemini_service import gemini_chat
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -22,15 +23,15 @@ class RefreshJobsRequest(BaseModel):
 
 class JobResponse(BaseModel):
     id: str
-    title: str
-    company: str
-    location: str
-    posted_age: str
-    salary: str
-    tags: List[str]
-    url: str
-    source: str
-    posted_at: str
+    title: str = "Untitled"
+    company: str = "Unknown"
+    location: str = "Remote"
+    posted_age: str = "Recently"
+    salary: Optional[str] = None
+    tags: List[str] = []
+    url: str = "#"
+    source: str = "unknown"
+    posted_at: str = ""
     working_type: Optional[str] = None
 
     class Config:
@@ -97,44 +98,63 @@ async def search_jobs(
     limit: int = 10
 ):
     try:
-        # Build query
+        # Combined logic for filters
+        filter_conditions = []
         query = {}
         
         # Tags filter
         if tags:
             tag_list = [tag.strip().lower() for tag in tags.split(",") if tag.strip()]
             if tag_list:
-                query["tags"] = {"$in": tag_list}
+                filter_conditions.append({"tags": {"$in": tag_list}})
         
         # Text search (q)
         if q:
             regex = {"$regex": q, "$options": "i"}
-            query["$or"] = [
-                {"title": regex},
-                {"company": regex},
-                {"tags": regex}
-            ]
+            filter_conditions.append({
+                "$or": [
+                    {"title": regex},
+                    {"company": regex},
+                    {"tags": regex}
+                ]
+            })
 
         # Type filter (Internship vs Job)
         if type == "internship":
-            query["$or"] = [
-                {"title": {"$regex": "intern", "$options": "i"}},
-                {"tags": "internship"}
-            ]
+            filter_conditions.append({
+                "$or": [
+                    {"title": {"$regex": "intern", "$options": "i"}},
+                    {"tags": "internship"}
+                ]
+            })
         elif type == "job":
-            query["$and"] = [
-                {"title": {"$not": {"$regex": "intern", "$options": "i"}}},
-                {"tags": {"$ne": "internship"}}
-            ]
+            filter_conditions.append({
+                "$and": [
+                    {"title": {"$not": {"$regex": "intern", "$options": "i"}}},
+                    {"tags": {"$ne": "internship"}}
+                ]
+            })
             
         # Location / Remote
         if remote_only:
-            query["$or"] = [
-                {"location": {"$regex": "remote", "$options": "i"}},
-                {"location": {"$regex": "work from home", "$options": "i"}}
-            ]
+            filter_conditions.append({
+                "$or": [
+                    {"location": {"$regex": "remote", "$options": "i"}},
+                    {"location": {"$regex": "work from home", "$options": "i"}}
+                ]
+            })
         elif location:
-            query["location"] = {"$regex": location, "$options": "i"}
+            filter_conditions.append({"location": {"$regex": location, "$options": "i"}})
+        elif country:
+            # Check for city, country or just country in location field
+            filter_conditions.append({"location": {"$regex": country, "$options": "i"}})
+            
+        # Assemble final query
+        if filter_conditions:
+            if len(filter_conditions) == 1:
+                query = filter_conditions[0]
+            else:
+                query = {"$and": filter_conditions}
             
         # Recency
         if recency and recency != "all":
@@ -154,7 +174,11 @@ async def search_jobs(
                 query["posted_at"] = {"$gte": cutoff}
 
         # Get total count
-        total = await db.db.jobs.count_documents(query)
+        database = await get_db()
+        if database is None:
+            raise HTTPException(status_code=503, detail="Database unavailable")
+            
+        total = await database.jobs.count_documents(query)
         
         # Sorting
         sort_criteria = [("posted_at", -1)] # Default newest
@@ -165,7 +189,7 @@ async def search_jobs(
             
         # Get paginated results
         skip = (page - 1) * limit
-        cursor = db.db.jobs.find(query)\
+        cursor = database.jobs.find(query)\
             .sort(sort_criteria)\
             .skip(skip)\
             .limit(limit)
@@ -173,8 +197,29 @@ async def search_jobs(
         # Convert to list of dicts and format response
         items = []
         async for doc in cursor:
-            doc["id"] = str(doc.pop("_id"))
-            items.append(JobResponse(**doc))
+            # Ensure all required fields exist before validation
+            doc_id = str(doc.pop("_id"))
+            
+            # Map doc to JobResponse with safe defaults
+            job_data = {
+                "id": doc_id,
+                "title": doc.get("title", "Untitled"),
+                "company": doc.get("company", "Unknown"),
+                "location": doc.get("location", "Remote"),
+                "posted_age": doc.get("posted_age", "Recently"),
+                "salary": doc.get("salary"),
+                "tags": doc.get("tags", []),
+                "url": doc.get("url", "#"),
+                "source": doc.get("source", "internshala"),
+                "posted_at": doc.get("posted_at", ""),
+                "working_type": doc.get("working_type")
+            }
+            
+            try:
+                items.append(JobResponse(**job_data))
+            except Exception as e:
+                logger.warning(f"Skipping malformed job doc {doc_id}: {e}")
+                continue
         
         return {
             "items": items,
@@ -189,6 +234,46 @@ async def search_jobs(
             status_code=500,
             detail="An error occurred while fetching jobs"
         )
+
+async def generate_ai_jobs(role: str, skills: List[str] = []) -> List[dict]:
+    """
+    Generate realistic job listings using AI as a fallback for the Job Search API.
+    """
+    logger.info(f"Generating AI fallback jobs for role: {role}")
+    skills_str = ", ".join(skills) if skills else "relevant skills"
+    prompt = f"""Generate 5 realistic job listings for a {role} with required skills: {skills_str}. 
+    Return ONLY a JSON list of objects with these exact fields:
+    - job_title
+    - employer_name
+    - job_city
+    - job_description
+    
+    Ensure the JSON is valid and contains exactly 5 items."""
+    
+    try:
+        # We use a simple system message for job generation
+        system_msg = "You are a job market expert assistant."
+        messages = [{"role": "user", "content": prompt}]
+        
+        reply = await gemini_chat(system_msg, messages)
+        
+        # Clean the reply if there's markdown formatting
+        if "```json" in reply:
+            reply = reply.split("```json")[1].split("```")[0].strip()
+        elif "```" in reply:
+            reply = reply.split("```")[1].split("```")[0].strip()
+            
+        import json
+        ai_jobs = json.loads(reply)
+        
+        # Ensure it's a list
+        if not isinstance(ai_jobs, list):
+            return []
+            
+        return ai_jobs
+    except Exception as e:
+        logger.error(f"Failed to generate AI jobs: {e}")
+        return []
 
 async def search_jobs_by_role(
     role: str,
@@ -206,14 +291,11 @@ async def search_jobs_by_role(
     page: int = 1,
     limit: int = 30
 ):
-    if not settings.RAPIDAPI_KEY:
-        logger.error("RAPIDAPI_KEY is not set. Job search functionality is limited.")
-        raise HTTPException(
-            status_code=403, 
-            detail="Job Search service (RapidAPI) is not configured on the backend. Please set RAPIDAPI_KEY."
-        )
-    
     try:
+        if not settings.RAPIDAPI_KEY:
+            logger.warning("RAPIDAPI_KEY is missing. Falling back to AI jobs.")
+            # Trigger AI fallback directly
+            raise Exception("RapidAPI key missing")
         # Construct JSearch Query
         query_parts = [role.lower()]
         
@@ -384,11 +466,38 @@ async def search_jobs_by_role(
                 "total": len(items)
             }
 
-    except HTTPException:
-        raise
     except Exception as e:
-        logger.error(f"Error fetching live jobs: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        logger.warning(f"Live job search failed ({e}), attempting AI fallback...")
+        
+        # AI Fallback Logic
+        ai_raw_jobs = await generate_ai_jobs(role)
+        
+        if not ai_raw_jobs:
+            raise HTTPException(status_code=502, detail="Both Job Search API and AI Fallback failed.")
+            
+        items = []
+        for i, item in enumerate(ai_raw_jobs):
+            # Mock the JSearch mapping logic
+            items.append({
+                "id": f"ai_{i}_{role.lower().replace(' ', '_')}",
+                "title": item.get("job_title", role),
+                "company": item.get("employer_name", "AI Talent Corp"),
+                "location": item.get("job_city", "Remote"),
+                "working_type": "Remote / Hybrid",
+                "salary": None,
+                "posted_at": datetime.now(timezone.utc).isoformat(),
+                "posted_age": "Just now (AI)",
+                "url": "#",
+                "source": "ai_fallback",
+                "tags": [],
+            })
+            
+        return {
+            "items": items,
+            "page": 1,
+            "limit": len(items),
+            "total": len(items)
+        }
 
 @router.get("/jobs", response_model=dict)
 async def get_jobs(

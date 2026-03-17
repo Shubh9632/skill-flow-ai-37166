@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
 from app.config import settings
-from app.database import db
+from app.database import db, get_db
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -205,6 +205,11 @@ async def upsert_internshala_jobs(tags: List[str], pages: int = 1) -> int:
         
     inserted_count = 0
     
+    database = await get_db()
+    if database is None:
+        logger.error("Database unavailable during Internshala upsert")
+        return 0
+        
     for tag in tags:
         try:
             
@@ -215,7 +220,7 @@ async def upsert_internshala_jobs(tags: List[str], pages: int = 1) -> int:
             # Insert jobs into database
             for job in jobs:
                 try:
-                    result = await db.db.jobs.update_one(
+                    result = await database.jobs.update_one(
                         {"url": job["url"]},
                         {"$setOnInsert": job},
                         upsert=True

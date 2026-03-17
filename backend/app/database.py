@@ -27,12 +27,15 @@ class Database:
             cls.db = cls.client[settings.DATABASE_NAME]
             
             logger.info("MongoDB connected successfully")
+            print("MongoDB connected")
             await cls._ensure_indexes()
         except Exception as e:
             logger.error(f"MongoDB connection failed: {e}")
             cls.client = None
             cls.db = None
-            raise Exception(f"CRITICAL: Could not connect to MongoDB: {e}")
+            # DO NOT raise exception here to allow the app to boot in a 
+            # partially available state (e.g. for health checks)
+            print("MongoDB connection failed")
     
     @classmethod
     async def close_mongo_connection(cls):
@@ -59,4 +62,25 @@ class Database:
             logger.error(f"Failed to ensure indexes: {e}")
             raise
 
+    @classmethod
+    async def get_db(cls):
+        if cls.db is None:
+            try:
+                cls.client = AsyncIOMotorClient(
+                    settings.MONGODB_URI,
+                    serverSelectionTimeoutMS=5000
+                )
+                await cls.client.admin.command('ping')
+                cls.db = cls.client[settings.DATABASE_NAME]
+                logger.info("MongoDB reconnected")
+                # Attempt to ensure indexes on recovery
+                await cls._ensure_indexes()
+            except Exception as e:
+                logger.error(f"DB reconnect failed: {e}")
+                return None
+        return cls.db
+
 db = Database()
+
+async def get_db():
+    return await Database.get_db()

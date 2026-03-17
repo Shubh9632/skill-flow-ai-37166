@@ -31,11 +31,13 @@ app = FastAPI(
 
 # --- Standardized CORS Configuration ---
 # Fixed: defined immediately after app instance and before any routes
-origins = [
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://skill-flow-ai-37166.vercel.app"
-]
+# Added dynamic origins from settings.FRONTEND_URL
+raw_origins = settings.FRONTEND_URL.split(",")
+origins = [origin.strip() for origin in raw_origins if origin.strip()]
+
+# Add specific Vercel and local origins if they aren't already included
+if "https://skill-flow-ai-37166.vercel.app" not in origins:
+    origins.append("https://skill-flow-ai-37166.vercel.app")
 
 app.add_middleware(
     CORSMiddleware,
@@ -43,6 +45,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
 )
 
 # --- Router Imports (Must be after middleware setup) ---
