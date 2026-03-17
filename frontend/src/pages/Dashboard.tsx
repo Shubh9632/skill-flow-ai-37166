@@ -53,51 +53,74 @@ const Dashboard = () => {
 
   // Load saved profile from API or Clerk user data
   useEffect(() => {
-    if (!authLoaded || !userLoaded) return;
+    // Safety timeout to prevent infinite loading screen
+    const timeoutId = setTimeout(() => {
+      if (loading) {
+        console.warn("Dashboard: Loading timed out after 7s. Forcing loading to false.");
+        setLoading(false);
+      }
+    }, 7000);
 
     const loadProfile = async () => {
+      console.log("Dashboard: Auth state check", { authLoaded, userLoaded, isSignedIn: !!user });
+      
+      // If auth is loaded but not signed in, we shouldn't be here (ProtectedRoute handles this),
+      // but let's be safe.
+      if (authLoaded && !userLoaded && !user) {
+         console.log("Dashboard: Waiting for user object...");
+         // We don't return here yet, we want to see if getToken works anyway
+      }
+
       try {
+        if (!authLoaded) return;
+
         // Set email from Clerk user
         if (user?.primaryEmailAddress?.emailAddress) {
           setUserEmail(user.primaryEmailAddress.emailAddress);
         }
 
-        // Try to get from API first
-        const token = await getToken();
-        console.log("Dashboard: Fetching profile from /me...");
+        console.log("Dashboard: Requesting token...");
+        const token = await getToken().catch(err => {
+          console.error("Dashboard: getToken failed", err);
+          return null;
+        });
+        
+        if (!token) {
+          console.warn("Dashboard: No token retrieved. Checking localStorage fallback.");
+        }
+
+        console.log("Dashboard: Fetching profile from /api/v1/auth/me...");
         const data = await api.getMe(token).catch((err) => {
-          console.error("Dashboard: /me fetch failed", err);
+          console.error("Dashboard: /me API fetch failed", err);
           return null;
         });
         
         if (data) {
-          console.log("Dashboard: Profile loaded successfully");
-          if (data.skills) {
-            setSkills(data.skills);
-          }
-          if (data.email) {
-            setUserEmail(data.email);
-          }
-          if (data.profile) {
-            setUserProfile(data.profile);
-          }
+          console.log("Dashboard: Profile data received", { hasSkills: !!data.skills });
+          if (data.skills) setSkills(data.skills);
+          if (data.email) setUserEmail(data.email);
+          if (data.profile) setUserProfile(data.profile);
         } else {
-          // Fallback to localStorage
+          console.log("Dashboard: No API data, checking localStorage fallback");
           const savedSkills = localStorage.getItem("userSkills");
           if (savedSkills) {
-            const parsedSkills = JSON.parse(savedSkills);
-            setSkills(parsedSkills);
+            setSkills(JSON.parse(savedSkills));
           }
         }
       } catch (error) {
-        console.error("Dashboard: loadProfile error", error);
+        console.error("Dashboard: Critical loadProfile error", error);
       } finally {
-        console.log("Dashboard: Setting loading to false");
+        console.log("Dashboard: Finalizing load");
         setLoading(false);
+        clearTimeout(timeoutId);
       }
     };
 
-    loadProfile();
+    if (authLoaded) {
+      loadProfile();
+    }
+
+    return () => clearTimeout(timeoutId);
   }, [authLoaded, userLoaded, user]);
 
   const performAnalysis = async (currentSkills: string[]) => {
@@ -162,8 +185,24 @@ const Dashboard = () => {
   if (!authLoaded || !userLoaded || loading) {
     console.log("Dashboard: Showing spinner", { authLoaded, userLoaded, loading });
     return (
-      <div className="flex items-center justify-center min-h-screen">
+      <div className="flex flex-col items-center justify-center min-h-screen gap-4">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
+        <p className="text-muted-foreground animate-pulse text-sm">Loading your career dashboard...</p>
+        
+        {/* Fallback for users stuck on loading */}
+        <div className="mt-8 flex flex-col items-center gap-2">
+            <Button 
+                variant="outline" 
+                size="sm" 
+                onClick={() => window.location.reload()}
+                className="text-xs opacity-50 hover:opacity-100 transition-opacity"
+            >
+                Stuck? Refresh Page
+            </Button>
+            <p className="text-[10px] text-muted-foreground max-w-[200px] text-center">
+                Checking connection to Clerk and AI services...
+            </p>
+        </div>
       </div>
     );
   }

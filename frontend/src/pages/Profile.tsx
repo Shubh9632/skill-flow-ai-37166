@@ -41,43 +41,67 @@ export default function Profile() {
     });
 
     const loadProfile = async () => {
+        // Safety timeout
+        const timeoutId = setTimeout(() => {
+            if (loading) {
+                console.warn("Profile: Loading timed out after 7s. Forcing loading to false.");
+                setLoading(false);
+            }
+        }, 7000);
+
         try {
+            console.log("Profile: Starting load...");
             setLoading(true);
-            const token = await getToken();
-            const userData = await api.getMe(token);
+            const token = await getToken().catch(err => {
+                console.error("Profile: getToken failed", err);
+                return null;
+            });
 
-            setEmail(userData.email || "");
-            setSkills(userData.skills || []);
+            console.log("Profile: Fetching data from /api/v1/auth/me...");
+            const userData = await api.getMe(token).catch(err => {
+                console.error("Profile: api.getMe failed", err);
+                return null;
+            });
 
-            if (userData.profile) {
-                setProfile({
-                    ...userData.profile,
-                    full_name: userData.profile.full_name || "",
-                    country: userData.profile.country || "IN",
-                    preferences: {
-                        prefer_internships: userData.profile.preferences?.prefer_internships ?? true,
-                        country: userData.profile.preferences?.country || userData.profile.country || "IN"
-                    },
-                    salary_expectation: {
-                        min: userData.profile.salary_expectation?.min || "",
-                        max: userData.profile.salary_expectation?.max || ""
-                    },
-                    links: {
-                        github: userData.profile.links?.github || "",
-                        linkedin: userData.profile.links?.linkedin || "",
-                        portfolio: userData.profile.links?.portfolio || ""
-                    }
-                });
+            if (userData) {
+                console.log("Profile: Data received successfully");
+                setEmail(userData.email || "");
+                setSkills(userData.skills || []);
+
+                if (userData.profile) {
+                    setProfile({
+                        ...userData.profile,
+                        full_name: userData.profile.full_name || "",
+                        country: userData.profile.country || "IN",
+                        preferences: {
+                            prefer_internships: userData.profile.preferences?.prefer_internships ?? true,
+                            country: userData.profile.preferences?.country || userData.profile.country || "IN"
+                        },
+                        salary_expectation: {
+                            min: userData.profile.salary_expectation?.min || "",
+                            max: userData.profile.salary_expectation?.max || ""
+                        },
+                        links: {
+                            github: userData.profile.links?.github || "",
+                            linkedin: userData.profile.links?.linkedin || "",
+                            portfolio: userData.profile.links?.portfolio || ""
+                        }
+                    });
+                }
+            } else {
+                console.warn("Profile: No user data received from API");
             }
         } catch (error) {
-            console.error("Failed to load profile:", error);
+            console.error("Profile: Critical load error:", error);
             toast({
                 title: "Error",
                 description: "Failed to load profile data",
                 variant: "destructive"
             });
         } finally {
+            console.log("Profile: Finishing load");
             setLoading(false);
+            clearTimeout(timeoutId);
         }
     };
 
