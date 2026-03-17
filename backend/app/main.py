@@ -119,7 +119,6 @@ async def global_exception_handler(request: Request, exc: Exception):
 @app.on_event("startup")
 async def startup_db_client():
     await db.connect_to_mongo()
-    logger.info("Application startup: Connected to MongoDB")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

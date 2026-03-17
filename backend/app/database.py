@@ -8,7 +8,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 class Database:
-    client: AsyncIOMotorClient = None
+    client: Optional[AsyncIOMotorClient] = None
     db = None
     
     @classmethod
@@ -19,27 +19,30 @@ class Database:
                 settings.MONGODB_URI,
                 serverSelectionTimeoutMS=5000
             )
-            cls.db = cls.client[settings.DATABASE_NAME]
-            # Simple ping to verify connection
+            
+            # Simple ping to verify connection BEFORE assigning db
             await cls.client.admin.command('ping')
-            logger.info("Successfully connected to MongoDB")
+            
+            # Only assign db after successful ping
+            cls.db = cls.client[settings.DATABASE_NAME]
+            
+            logger.info("MongoDB connected successfully")
             await cls._ensure_indexes()
         except Exception as e:
             logger.error(f"MongoDB connection failed: {e}")
-            # We don't raise here to allow the application to start and serve a /health check
-            # Subsequent DB operations will need to handle cls.client being None or disconnected
             cls.client = None
             cls.db = None
+            raise Exception(f"CRITICAL: Could not connect to MongoDB: {e}")
     
     @classmethod
     async def close_mongo_connection(cls):
-        if cls.client:
+        if cls.client is not None:
             cls.client.close()
             logger.info("Closed MongoDB connection")
     
     @classmethod
     async def _ensure_indexes(cls):
-        if not cls.db:
+        if cls.db is None:
             logger.warning("Skipping index creation: Database connection not established")
             return
         try:

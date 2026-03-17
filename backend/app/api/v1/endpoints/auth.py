@@ -215,7 +215,7 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
         
         # Step 5: Resolve or Create user record in MongoDB
         # Using database.db.users via the initialized 'db' object from app.database
-        if not db.db:
+        if db.db is None:
             logger.error("Database connection missing during auth")
             # Fallback to in-memory pseudo-user to prevent 500 if DB is briefly down
             return {
