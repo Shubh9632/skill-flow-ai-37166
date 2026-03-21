@@ -4,11 +4,11 @@ import logging
 import io
 import re
 import json
-import time
 from pydantic import BaseModel
 
 from app.services.gemini_service import gemini_generate
 from app.api.v1.endpoints.auth import get_current_user
+from app.services.rate_limiter import check_rate_limit
 from app.config import settings
 
 router = APIRouter()
@@ -33,20 +33,6 @@ MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
 MAX_TEXT_CHARS = 15000
 MAX_SKILLS_COUNT = 100
 MAX_SKILL_LENGTH = 32
-RATE_LIMIT_RPM = 3
-
-def check_rate_limit(user_id: str):
-    now = time.time()
-    if user_id not in extraction_timestamps:
-        extraction_timestamps[user_id] = []
-    
-    # Remove timestamps older than 1 minute
-    extraction_timestamps[user_id] = [t for t in extraction_timestamps[user_id] if now - t < 60]
-    
-    if len(extraction_timestamps[user_id]) >= RATE_LIMIT_RPM:
-        raise HTTPException(status_code=429, detail="Rate limit exceeded (max 3 per minute)")
-    
-    extraction_timestamps[user_id].append(now)
 
 # Canonical Skill Map
 from app.core.skills_data import ALLOWED_SKILLS, CANONICAL_MAP
@@ -95,15 +81,13 @@ def normalize_skills(all_skills: List[str]) -> List[str]:
 @router.post("/skills/extract-from-resume", response_model=ExtractedSkillsResponse)
 async def extract_skills_from_resume(
     file: UploadFile = File(...),
-    user: dict = Depends(get_current_user)
+    token_user: dict = Depends(get_current_user)
 ):
     if not pypdf:
         raise HTTPException(status_code=500, detail="Server misconfiguration: pypdf not installed")
 
-    user_id = str(user.get("_id", "unknown"))
-    
-    # Rate limit
-    check_rate_limit(user_id)
+    user_id = token_user["user_id"]
+    await check_rate_limit("skills", user_id)
     
     # Validate Content-Type OR Extension
     if file.content_type != "application/pdf" and not file.filename.lower().endswith(".pdf"):

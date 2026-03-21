@@ -4,35 +4,14 @@ from typing import List, Optional, Dict, Any
 import logging
 import os
 import json
-import time
 from app.services.gemini_service import gemini_generate
-from app.api.v1.endpoints.auth import get_current_user
+from app.api.v1.endpoints.auth import get_current_user, get_optional_user
 from app.api.v1.endpoints.analyze import analyze_skills_logic
+from app.services.rate_limiter import check_rate_limit
 from app.config import settings
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-INSIGHT_REQS_PER_MIN = settings.INSIGHT_REQS_PER_MIN
-
-# In-memory rate limiting (simple implementation for demo)
-# In production, use Redis or similar
-request_counts = {}
-insight_timestamps: Dict[str, list] = {}
-
-
-def check_insight_rate_limit(user_id: str):
-    now = time.time()
-    if user_id not in insight_timestamps:
-        insight_timestamps[user_id] = []
-
-    # Remove timestamps older than 1 minute
-    insight_timestamps[user_id] = [t for t in insight_timestamps[user_id] if now - t < 60]
-
-    if len(insight_timestamps[user_id]) >= INSIGHT_REQS_PER_MIN:
-        raise HTTPException(status_code=429, detail="Rate limit exceeded (max {} per minute)".format(INSIGHT_REQS_PER_MIN))
-
-    insight_timestamps[user_id].append(now)
 
 class InsightResponse(BaseModel):
     one_line: str
@@ -55,11 +34,16 @@ async def get_optional_user(request: Request) -> Optional[dict]:
 
 
 @router.post("/insights", response_model=InsightResponse)
-async def get_insights(request: InsightRequest, user: Optional[dict] = Depends(get_optional_user)):
+async def get_insights(request: InsightRequest, token_user: Optional[dict] = Depends(get_optional_user)):
     try:
-        # Use real user id when available, otherwise fall back to an anonymous bucket
-        user_id = str(user.get("_id", "anonymous")) if user else "anonymous"
-        check_insight_rate_limit(user_id)
+        # Determine user identity for rate limiting
+        if token_user:
+            user_id = token_user["user_id"]
+            await check_rate_limit("insights", user_id)
+        else:
+            # Anonymous — IP-based limit handled by middleware; use a global bucket
+            user_id = "anonymous"
+        check_insight_rate_limit = None  # unused now
         
         user_skills = request.skills
         if not user_skills:

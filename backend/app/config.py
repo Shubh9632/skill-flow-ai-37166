@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     CLERK_SECRET_KEY: Optional[str] = None
     CLERK_JWKS_URL: Optional[str] = None # Set in production
     CLERK_ISSUER: Optional[str] = None   # Set in production
+
+    # Redis (optional — enables distributed rate limiting across instances)
+    # Leave unset to use in-process sliding-window limiter (single-instance deploys)
+    REDIS_URL: Optional[str] = None
     
     # Frontend Info
     FRONTEND_URL: str = "http://localhost:5173,http://localhost:3000,https://skill-flow-ai-37166.vercel.app"

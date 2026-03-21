@@ -1,21 +1,19 @@
-from fastapi import APIRouter, HTTPException, Header, Depends, status
+from fastapi import APIRouter, HTTPException, Depends, status, Request
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 import logging
-import time
 import re
 
 from app.services.gemini_service import gemini_chat
 from app.api.v1.endpoints.auth import get_current_user
 from app.api.v1.endpoints.analyze import analyze_skills_logic
 from app.api.v1.endpoints.jobs import search_jobs_by_role, search_jobs
+from app.services import user_service
+from app.services.rate_limiter import check_rate_limit
 from app.config import settings
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-# In-memory rate limiting
-request_timestamps = {}
 
 class Message(BaseModel):
     role: str
@@ -29,47 +27,27 @@ class ChatResponse(BaseModel):
     reply: str
     jobs: Optional[List[Dict[str, Any]]] = None
 
-def check_rate_limit(user_id: str):
-    now = time.time()
-    if user_id not in request_timestamps:
-        request_timestamps[user_id] = []
-    
-    # Remove timestamps older than 1 minute
-    request_timestamps[user_id] = [t for t in request_timestamps[user_id] if now - t < 60]
-    
-    if len(request_timestamps[user_id]) >= settings.CHAT_RPM:
-        raise HTTPException(status_code=429, detail="Rate limit exceeded")
-    
-    request_timestamps[user_id].append(now)
-
 
 @router.post("/chat", response_model=ChatResponse)
-async def career_chat(request: ChatRequest, user: dict = Depends(get_current_user)):
+async def career_chat(request: ChatRequest, token_user: dict = Depends(get_current_user)):
     logger.info(f"Chat request received: {len(request.messages)} messages")
     
-    # Validation: Reject messages longer than 2000 characters or empty/whitespace
+    # Validation
     if request.messages:
         last_msg = request.messages[-1].content
         if not last_msg or not last_msg.strip():
-            logger.warning("Chat message rejected: empty or whitespace")
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Message cannot be empty"
-            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message cannot be empty")
         if len(last_msg) > 2000:
-            logger.warning(f"Chat message rejected: length {len(last_msg)} exceeds 2000 limit")
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, 
-                detail="Message too long (max 2000 characters)"
-            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message too long (max 2000 characters)")
 
-    logger.debug(f"Request data: {request.dict()}")
     try:
-        user_id = str(user.get("_id", "anonymous"))
-        logger.info(f"Chat request from user={user_id} messages={len(request.messages)}")
-        
-        check_rate_limit(user_id)
-        
+        user_id = token_user["user_id"]
+
+        # Rate limit via centralised limiter
+        await check_rate_limit("chat", user_id)
+
+        # Fetch full user record for skills
+        user = await user_service.get_or_create_user(user_id, token_user.get("email"))
         user_skills = user.get("skills", [])
         
         # Analyze skills for context
