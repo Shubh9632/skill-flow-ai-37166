@@ -127,12 +127,15 @@ export const ResumeUploadModal = ({ currentSkills, onSkillsUpdated }: ResumeUplo
             const skillsToAdd = Array.from(selectedSkills);
             const mergedSkills = Array.from(new Set([...currentSkills, ...skillsToAdd])).slice(0, 50); // Cap at 50
 
+            // Fetch token for authenticated API calls
+            const token = await getToken();
+
             // 1. Update Skills
-            await api.updateSkills(mergedSkills);
+            await api.updateSkills(mergedSkills, token);
             toast({ title: "Skills Updated", description: "Your profile has been updated." });
 
             // 2. Analyze
-            await api.analyzeSkills(mergedSkills);
+            await api.analyzeSkills(mergedSkills, token);
             toast({ title: "Analysis Refreshed", description: "Career path re-calculated." });
 
             onSkillsUpdated(mergedSkills);
