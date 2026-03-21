@@ -119,6 +119,20 @@ const getAuthHeaders = (includeAuth: boolean = true, explicitToken?: string | nu
   return headers;
 };
 
+/**
+ * Headers for multipart/form-data (FormData) requests.
+ * CRITICAL: Do NOT include Content-Type here — the browser must set it
+ * automatically with the correct multipart boundary. If you manually set
+ * 'Content-Type: application/json', FastAPI cannot parse the file body
+ * and returns 422 Unprocessable Entity.
+ */
+const getFormDataAuthHeaders = (explicitToken?: string | null): HeadersInit => {
+  const headers: HeadersInit = {};
+  const token = getAuthToken(explicitToken);
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return headers;
+};
+
 // Attaches HTTP status to thrown errors so components can display status-aware messages
 const handleResponse = async (response: Response) => {
   if (response.status === 401) {
@@ -218,9 +232,12 @@ export const api = {
     formData.append("file", file);
     formData.append("type", type);
 
+    // Use getFormDataAuthHeaders — NOT getAuthHeaders.
+    // getAuthHeaders adds Content-Type: application/json which overwrites
+    // the browser's multipart/form-data boundary and causes a 422.
     const response = await fetch(`${API_BASE_URL}/api/v1/auth/me/upload`, {
       method: "POST",
-      headers: getAuthHeaders(true, token),
+      headers: getFormDataAuthHeaders(token),
       body: formData,
     });
     return handleResponse(response);
@@ -230,9 +247,11 @@ export const api = {
     const formData = new FormData();
     formData.append("file", file);
 
+    // Use getFormDataAuthHeaders — NOT getAuthHeaders.
+    // Browser must set Content-Type automatically to include the multipart boundary.
     const response = await fetch(`${API_BASE_URL}/api/v1/skills/extract-from-resume`, {
       method: "POST",
-      headers: getAuthHeaders(true, token),
+      headers: getFormDataAuthHeaders(token),
       body: formData,
     });
     return handleResponse(response);
