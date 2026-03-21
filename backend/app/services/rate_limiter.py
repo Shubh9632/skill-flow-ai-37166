@@ -96,6 +96,7 @@ async def _check_in_process(key: str, limit: int) -> Tuple[int, int]:
         if count >= limit:
             oldest = timestamps[0]
             retry_after = int(_WINDOW_SECS - (now - oldest)) + 1
+            asyncio.create_task(_record_rate_limit(key))
             raise HTTPException(
                 status_code=429,
                 detail=f"Rate limit exceeded. Retry after {retry_after}s.",
@@ -129,6 +130,7 @@ async def _check_redis(key: str, limit: int) -> Tuple[int, int]:
             if oldest_raw:
                 oldest_ts = oldest_raw[0][1]
                 retry_after = max(1, int(_WINDOW_SECS - (now - oldest_ts)) + 1)
+            asyncio.create_task(_record_rate_limit(key))
             raise HTTPException(
                 status_code=429,
                 detail=f"Rate limit exceeded. Retry after {retry_after}s.",
@@ -149,6 +151,16 @@ async def _check(key: str, limit: int) -> None:
         await _check_redis(key, limit)
     else:
         await _check_in_process(key, limit)
+
+
+async def _record_rate_limit(key: str) -> None:
+    """Fire-and-forget: push a rate-limit hit to the metrics module."""
+    try:
+        from app.services import metrics  # lazy import avoids circular dep
+        bucket = key.split(":")[0]        # e.g. "chat:user_abc" → "chat"
+        await metrics.record_rate_limited(bucket)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------

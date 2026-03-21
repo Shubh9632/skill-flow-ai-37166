@@ -102,6 +102,7 @@ class CircuitBreaker:
                     self._failure_count = 0
                     self._opened_at     = None
                     logger.info("Circuit '%s' → CLOSED (recovered)", self.name)
+                    asyncio.create_task(self._record_state("closed"))
             elif self._state == CircuitState.CLOSED:
                 self._failure_count = 0   # reset on any success
 
@@ -118,6 +119,15 @@ class CircuitBreaker:
                     "Circuit '%s' → OPEN after %d failure(s). Pausing for %ds.",
                     self.name, self._failure_count, self.recovery_timeout,
                 )
+                asyncio.create_task(self._record_state("open"))
+
+    async def _record_state(self, state: str) -> None:
+        """Fire-and-forget: push state change to metrics without blocking."""
+        try:
+            from app.services import metrics  # lazy import avoids circular dep
+            await metrics.record_circuit_state(self.name, state)
+        except Exception:
+            pass   # metrics must never crash the circuit breaker
 
     async def call(self, coro):
         """Execute an awaitable through the circuit breaker."""

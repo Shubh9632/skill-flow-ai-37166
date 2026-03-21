@@ -7,6 +7,8 @@ from dotenv import load_dotenv
 import os
 import time
 import uuid
+import base64
+import json
 import logging
 
 load_dotenv()
@@ -57,39 +59,67 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 
 def _extract_ip(request: Request) -> str:
-    """Honur X-Forwarded-For set by Render/Vercel reverse proxies."""
+    """Honour X-Forwarded-For set by Render/Vercel reverse proxies."""
     forwarded_for = request.headers.get("X-Forwarded-For", "")
     if forwarded_for:
         return forwarded_for.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
+def _extract_jwt_user_id(request: Request) -> str:
+    """
+    Decode the JWT payload section WITHOUT signature verification.
+    Works for any RS256 JWT — just base64url-decodes the middle section.
+    Returns the `sub` claim or 'anonymous'.
+    """
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return "anonymous"
+    try:
+        token  = auth.removeprefix("Bearer ").strip()
+        parts  = token.split(".")
+        if len(parts) < 2:
+            return "anonymous"
+        # JWT uses base64url without padding — add padding back
+        payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload     = json.loads(base64.urlsafe_b64decode(payload_b64))
+        return payload.get("sub", "anonymous")
+    except Exception:
+        return "anonymous"
+
+
 @app.middleware("http")
 async def request_logging_middleware(request: Request, call_next):
-    request_id = str(uuid.uuid4())[:8]          # short 8-char ID for logs
+    request_id = str(uuid.uuid4())[:8]
     request.state.request_id = request_id
+    user_id    = _extract_jwt_user_id(request)
+    path       = request.url.path
+
+    # Record request arrival
+    from app.services import metrics
+    await metrics.record_request(path)
 
     start = time.perf_counter()
     try:
         response = await call_next(request)
     except Exception:
-        # Let the global exception handler deal with it; add CORS headers here
-        # so the browser still receives Access-Control-Allow-Origin
         raise
     finally:
         latency_ms = (time.perf_counter() - start) * 1000
 
-    # Attach request-id to response headers for client-side tracing
     response.headers["X-Request-ID"] = request_id
 
-    # Log structured request info
+    # Record response + latency
+    await metrics.record_response(path, response.status_code, latency_ms, user_id)
+
     logger.info(
-        "[%s] %s %s → %d  %.1fms  ip=%s",
+        "[%s] %s %s → %d  %.1fms  user=%s  ip=%s",
         request_id,
         request.method,
-        request.url.path,
+        path,
         response.status_code,
         latency_ms,
+        user_id,
         _extract_ip(request),
     )
     return response
@@ -191,12 +221,30 @@ async def shutdown_db_client():
 
 
 # ---------------------------------------------------------------------------
-# Health + Root
+# Health + Metrics + Root
 # ---------------------------------------------------------------------------
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok"}
+    from app.services import circuit_breaker as cb_module
+    return {
+        "status": "ok",
+        "circuit_breakers": {
+            "groq":    cb_module.groq_breaker.state.value,
+            "jsearch": cb_module.jsearch_breaker.state.value,
+        },
+    }
+
+
+@app.get("/metrics")
+async def get_metrics():
+    """
+    In-memory observability snapshot.
+    Returns total counters, per-endpoint breakdown, external API failure counts,
+    circuit-breaker states, and a rolling 120-second error rate.
+    """
+    from app.services import metrics
+    return await metrics.get_snapshot()
 
 
 @app.get("/")
