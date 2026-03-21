@@ -10,6 +10,7 @@ import Dashboard from "./pages/Dashboard";
 import Profile from "./pages/Profile";
 import NotFound from "./pages/NotFound";
 import ProtectedRoute from "./components/ProtectedRoute";
+import { ApiDebugPanel } from "@/components/dashboard/ApiDebugPanel";
 
 const queryClient = new QueryClient();
 
@@ -59,6 +60,7 @@ const App = () => (
                     <Route path="*" element={<NotFound />} />
                 </Routes>
             </BrowserRouter>
+            {import.meta.env.DEV && <ApiDebugPanel />}
         </TooltipProvider>
     </QueryClientProvider>
 );

@@ -113,10 +113,15 @@ interface ApiRequestOptions {
   /**
    * Request priority hint.
    * high   — bypasses GET cache (auth/profile — always fresh)
-   * normal — standard 30s GET cache (default)
-   * low    — extended 2-minute GET cache (heavy AI calls: chat, insights)
+   * normal — standard 30s base TTL (default)
+   * low    — 2-minute base TTL (heavy AI: chat, insights)
    */
   priority?: "high" | "normal" | "low";
+  /**
+   * Cache tags for this request — used by invalidateTag().
+   * e.g. tags: ["user"] lets invalidateTag("user") bust this entry.
+   */
+  tags?: string[];
 }
 
 /** Shape of a FastAPI error body */
@@ -130,72 +135,170 @@ interface ErrBody {
 // ---------------------------------------------------------------------------
 
 const MAX_RETRIES   = 2;
-const BASE_DELAY_MS = 500;  // exponential backoff: 500ms, 1000ms
+const BASE_DELAY_MS = 500;  // exponential backoff: 500ms → 1000ms
 
 /** HTTP status codes that are safe to retry (server-side transient errors) */
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
 // ---------------------------------------------------------------------------
-// State: deduplication, loading counter, GET cache
+// Cache config
 // ---------------------------------------------------------------------------
 
-/** In-flight request map — key → Promise<unknown>. Prevents duplicate requests. */
+const CACHE_TTL_MS     = 30_000;   // normal priority base TTL
+const CACHE_TTL_LOW_MS = 120_000;  // low    priority base TTL
+const MAX_CACHE_SIZE   = 50;       // LRU cap
+
+// ---------------------------------------------------------------------------
+// State: deduplication, loading counter, GET cache, tag index
+// ---------------------------------------------------------------------------
+
+/** In-flight request map — key → Promise. Prevents duplicate concurrent requests. */
 const _inFlight = new Map<string, Promise<unknown>>();
 
-/** Count of active requests (incremented on start, decremented on settle) */
+/** Count of active requests */
 let _activeCount = 0;
 
-/** Expose for components: true while any apiRequest is outstanding */
+/** True while any apiRequest is outstanding */
 export const isLoading = () => _activeCount > 0;
 
-interface CacheEntry<T> { data: T; expiresAt: number }
+interface CacheEntry<T = unknown> {
+  data: T;
+  expiresAt: number;   // absolute timestamp (Date.now() + TTL)
+  tags: string[];      // for tag-based invalidation
+}
 
-const CACHE_TTL_MS        = 30_000;   // normal  priority: 30s
-const CACHE_TTL_LOW_MS    = 120_000;  // low     priority: 2 min
-const MAX_CACHE_SIZE      = 50;       // LRU cap — evict oldest on overflow
+/** True LRU GET cache — Map insertion order = LRU order (oldest first) */
+const _cache = new Map<string, CacheEntry>();
 
-/** 30-second (default) GET response cache with LRU eviction */
-const _cache = new Map<string, CacheEntry<unknown>>();
+/** tag → Set of cache keys that carry that tag */
+const _tagIndex = new Map<string, Set<string>>();
 
-/** Insert into cache, evicting the oldest entry if over MAX_CACHE_SIZE */
-function cacheSet(key: string, entry: CacheEntry<unknown>): void {
-  if (_cache.size >= MAX_CACHE_SIZE) {
-    // Map preserves insertion order — first key is the oldest
-    const oldestKey = _cache.keys().next().value;
-    if (oldestKey !== undefined) _cache.delete(oldestKey);
+// ---------------------------------------------------------------------------
+// Cache internals
+// ---------------------------------------------------------------------------
+
+/**
+ * Insert or update a cache entry.
+ * True LRU: deletes the key first (moves to tail = most-recently-used).
+ * On overflow: evicts the head (least-recently-used = first entry).
+ */
+function cacheSet(key: string, entry: CacheEntry): void {
+  // Evict LRU entry if at capacity (head of Map = oldest)
+  if (!_cache.has(key) && _cache.size >= MAX_CACHE_SIZE) {
+    const lruKey = _cache.keys().next().value;
+    if (lruKey !== undefined) cacheDelete(lruKey);
   }
+  // Delete + reinsert moves key to tail (most-recently-used)
+  _cache.delete(key);
   _cache.set(key, entry);
+
+  // Register tags in index
+  for (const tag of entry.tags) {
+    if (!_tagIndex.has(tag)) _tagIndex.set(tag, new Set());
+    _tagIndex.get(tag)!.add(key);
+  }
+}
+
+/** Fully remove a cache entry and clean up its tag index entries. */
+function cacheDelete(key: string): void {
+  const entry = _cache.get(key);
+  if (!entry) return;
+  for (const tag of entry.tags) {
+    _tagIndex.get(tag)?.delete(key);
+  }
+  _cache.delete(key);
 }
 
 /**
- * Invalidate cache entries whose key contains `pattern`.
- * Call after mutations that affect a resource:
- *   invalidateCache("/api/v1/insights")
- *   invalidateCache("/api/v1/auth/me")
+ * Cache hit with LRU promotion.
+ * Deletes + reinserts the entry to mark it most-recently-used.
+ * Returns the entry, or undefined if not found / expired.
+ */
+function cacheGet(key: string): CacheEntry | undefined {
+  const entry = _cache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    cacheDelete(key);
+    return undefined;
+  }
+  // Promote to tail (MRU) — standard LRU on-hit behaviour
+  _cache.delete(key);
+  _cache.set(key, entry);
+  return entry;
+}
+
+/**
+ * Compute an adaptive TTL based on base priority TTL and observed response latency.
+ *
+ * Heuristic:
+ *   • Fast response (< 250ms)  → likely cached/static server-side → extend TTL by up to 50%
+ *   • Slow response (> 2000ms) → likely dynamic/expensive          → shorten TTL by up to 50%
+ *   • Mid-range                → linear interpolation
+ */
+function adaptiveTtl(baseTtlMs: number, latencyMs: number): number {
+  const FAST = 250;
+  const SLOW = 2000;
+  if (latencyMs <= FAST) return Math.round(baseTtlMs * 1.5);
+  if (latencyMs >= SLOW) return Math.round(baseTtlMs * 0.5);
+  const t = (latencyMs - FAST) / (SLOW - FAST);       // 0..1
+  const multiplier = 1.5 - t;                          // 1.5..0.5
+  return Math.round(baseTtlMs * multiplier);
+}
+
+// ---------------------------------------------------------------------------
+// Public cache API
+// ---------------------------------------------------------------------------
+
+/**
+ * Invalidate cache entries whose URL key contains `pattern`.
+ * Backward-compatible with previous invalidateCache() usage.
  */
 export function invalidateCache(pattern: string): void {
-  for (const key of _cache.keys()) {
-    if (key.includes(pattern)) _cache.delete(key);
+  for (const key of Array.from(_cache.keys())) {
+    if (key.includes(pattern)) cacheDelete(key);
   }
 }
 
 /**
- * Debug snapshot for development tooling.
- * Usage: console.table(getDebugInfo())
+ * Invalidate all cache entries that carry a given tag.
+ *
+ * Usage:
+ *   invalidateTag("user")      // clears all entries tagged "user"
+ *   invalidateTag("insights")
+ *   invalidateTag("skills")
+ */
+export function invalidateTag(tag: string): void {
+  const keys = _tagIndex.get(tag);
+  if (!keys) return;
+  for (const key of Array.from(keys)) {
+    cacheDelete(key);
+  }
+  _tagIndex.delete(tag);
+}
+
+/**
+ * Debug snapshot — use in dev to inspect cache / in-flight state.
+ * Usage:  console.table(getDebugInfo().cacheKeys)
+ *         console.log(getDebugInfo())
  */
 export function getDebugInfo() {
   return {
-    activeRequests:  _activeCount,
-    inFlightCount:   _inFlight.size,
-    inFlightKeys:    Array.from(_inFlight.keys()),
-    cacheSize:       _cache.size,
-    cacheMaxSize:    MAX_CACHE_SIZE,
-    cacheKeys:       Array.from(_cache.entries()).map(([k, v]) => ({
-      key: k,
+    activeRequests: _activeCount,
+    inFlightCount:  _inFlight.size,
+    inFlightKeys:   Array.from(_inFlight.keys()),
+    cacheSize:      _cache.size,
+    cacheMaxSize:   MAX_CACHE_SIZE,
+    tagIndex: Object.fromEntries(
+      Array.from(_tagIndex.entries()).map(([tag, keys]) => [tag, Array.from(keys)])
+    ) as Record<string, string[]>,
+    cacheKeys: Array.from(_cache.entries()).map(([k, v]) => ({
+      key:         k,
+      tags:        v.tags,
       expiresInMs: Math.max(0, v.expiresAt - Date.now()),
     })),
   };
 }
+
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -360,16 +463,30 @@ async function fetchOnce<T>(
  * • Structured per-request logging: {request_id, url, method, status, latency_ms, attempt, error?}
  */
 async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
-  const { url, method = "GET", body, priority = "normal" } = options;
+  const { url, method = "GET", body, priority = "normal", tags = [] } = options;
   // high priority always bypasses cache; noCache option also bypasses
-  const skipCache = options.noCache === true || priority === "high";
-  const cacheTtl  = priority === "low" ? CACHE_TTL_LOW_MS : CACHE_TTL_MS;
-  const key = requestKey(method, url, body);
+  const skipCache  = options.noCache === true || priority === "high";
+  const baseTtl    = priority === "low" ? CACHE_TTL_LOW_MS : CACHE_TTL_MS;
+  const key        = requestKey(method, url, body);
 
-  // --- GET cache check ---
+  // --- GET cache check with stale-while-revalidate ---
   if (method === "GET" && !skipCache) {
-    const cached = _cache.get(key);
-    if (cached && cached.expiresAt > Date.now()) {
+    const cached = cacheGet(key);   // promotes to MRU on hit
+    if (cached) {
+      // Return cached data immediately, then refresh in the background
+      const remaining = cached.expiresAt - Date.now();
+      const halfLife  = (cached.expiresAt - (Date.now() - remaining)) / 2;
+      if (remaining < halfLife) {
+        // Entry is in its second half of TTL — trigger background revalidation
+        // Fire-and-forget: don't use dedup, don't block caller
+        void fetchOnce<T>(options, makeRequestId(), 0, Date.now()).then((fresh) => {
+          cacheSet(key, {
+            data:      fresh,
+            expiresAt: Date.now() + baseTtl,
+            tags,
+          });
+        }).catch(() => { /* background refresh failure is silent */ });
+      }
       return cached.data as T;
     }
   }
@@ -389,9 +506,11 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
       try {
         const data = await fetchOnce<T>(options, requestId, attempt, startTime);
 
-        // Cache successful GET responses with priority-aware TTL
+        // Cache successful GET responses with adaptive TTL + tags
         if (method === "GET" && !skipCache) {
-          cacheSet(key, { data, expiresAt: Date.now() + cacheTtl });
+          const latencyMs = Date.now() - startTime;
+          const ttl = adaptiveTtl(baseTtl, latencyMs);
+          cacheSet(key, { data, expiresAt: Date.now() + ttl, tags });
         }
 
         return data;
@@ -483,7 +602,8 @@ export const api = {
     apiRequest({
       url: `${API_BASE_URL}/api/v1/auth/me`,
       token,
-      priority: "high",   // always fetch fresh profile data
+      priority: "high",
+      tags: ["user", "profile"],
     }),
 
   updateSkills: async (skills: string[], token?: string | null): Promise<UserSkills> => {
@@ -493,9 +613,9 @@ export const api = {
       body: { skills },
       token,
     });
-    // Skills change affects profile and insights — bust both
-    invalidateCache("/api/v1/auth/me");
-    invalidateCache("/api/v1/insights");
+    // Bust dependent tags
+    invalidateTag("user");
+    invalidateTag("insights");
     return result;
   },
 
@@ -506,8 +626,8 @@ export const api = {
       body: profile,
       token,
     });
-    // Profile update affects /me cache
-    invalidateCache("/api/v1/auth/me");
+    invalidateTag("profile");
+    invalidateTag("user");
     return result;
   },
 
@@ -527,15 +647,13 @@ export const api = {
   extractSkillsFromResume: async (file: File, token?: string | null): Promise<{ extracted: string[] }> => {
     const formData = new FormData();
     formData.append("file", file);
-    // FormData body → Content-Type set by browser (multipart/form-data + boundary)
     const result = await apiRequest<{ extracted: string[] }>({
       url: `${API_BASE_URL}/api/v1/skills/extract-from-resume`,
       method: "POST",
       body: formData,
       token,
     });
-    // Extracted skills may be added to profile — invalidate profile cache
-    invalidateCache("/api/v1/auth/me");
+    invalidateTag("user");
     return result;
   },
 
@@ -546,7 +664,8 @@ export const api = {
       method: "POST",
       body: { skills },
       token,
-      priority: "low",    // heavy AI call — cache for 2 minutes
+      priority: "low",
+      tags: ["insights"],
     }),
 
   analyzeSkills: async (skills: string[], token?: string | null): Promise<AnalysisResult> => {
@@ -565,8 +684,7 @@ export const api = {
       priority: "normal",
     });
 
-    // Stale insights may now be wrong — bust insights cache
-    invalidateCache("/api/v1/insights");
+    invalidateTag("insights");
 
     // Map backend shape {matches:[{role, score, missing}]} → UI shape
     if (data.matches) {
