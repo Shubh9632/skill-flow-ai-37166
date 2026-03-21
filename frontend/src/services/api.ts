@@ -102,62 +102,143 @@ interface ApiRequestOptions {
   method?: string;
   body?: unknown | FormData;
   token?: string | null;
-  /** Caller is an auth endpoint — skip 401 redirect guard */
+  /** Caller is an auth endpoint — skip 401 token-clear guard */
   isAuthEndpoint?: boolean;
+  /** Provide an external AbortSignal for component-level cancellation */
+  signal?: AbortSignal;
+  /** Timeout in milliseconds (default: 8000). Set 0 to disable. */
+  timeoutMs?: number;
+}
+
+/** How many times to retry on network error or timeout before giving up. */
+const MAX_RETRIES = 1;
+
+/** Shape of a FastAPI error body. */
+interface ErrBody {
+  detail?: string;
+  message?: string;
 }
 
 /**
- * Centralised fetch wrapper.
+ * Centralised fetch wrapper — production-hardened.
  *
- * Automatically handles:
- *  • Authorization header from token
- *  • Content-Type: application/json for plain objects / no body
- *  • NO Content-Type for FormData — the browser sets multipart/form-data
- *    with the correct boundary. Manually setting it would break file uploads.
- *  • Unified error object with `.status` for component-level handling
+ * Features:
+ *  • 8-second AbortController timeout (configurable via timeoutMs)
+ *  • Optional external AbortSignal for component-level cancellation
+ *  • Automatic 1-retry on network errors and timeouts
+ *  • Safe JSON parsing — never crashes on malformed server responses
+ *  • Content-Type: application/json for plain objects; omitted for FormData
+ *    so the browser can set the correct multipart/form-data boundary
+ *  • Clean 401 handling: clears stored token, throws with status=401
+ *  • Structured console.error logging on every failure
  */
-async function apiRequest<T = unknown>({
-  url,
-  method = "GET",
-  body,
-  token,
-  isAuthEndpoint = false,
-}: ApiRequestOptions): Promise<T> {
+async function apiRequest<T = unknown>(options: ApiRequestOptions, _attempt = 0): Promise<T> {
+  const {
+    url,
+    method = "GET",
+    body,
+    token,
+    isAuthEndpoint = false,
+    signal: externalSignal,
+    timeoutMs = 8000,
+  } = options;
+
+  // Build headers
   const headers: Record<string, string> = {};
-
-  // Auth token from explicit arg, then localStorage fallback
   const authToken = token ?? localStorage.getItem("token");
-  if (authToken) {
-    headers["Authorization"] = `Bearer ${authToken}`;
-  }
+  if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
 
-  // Only set JSON Content-Type for non-FormData bodies
   const isFormData = body instanceof FormData;
-  if (body && !isFormData) {
-    headers["Content-Type"] = "application/json";
+  if (body && !isFormData) headers["Content-Type"] = "application/json";
+
+  // Timeout via AbortController (combined with any external signal)
+  const timeoutController = new AbortController();
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs > 0) {
+    timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
   }
 
-  const response = await fetch(url, {
-    method,
-    headers,
-    body: isFormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  // Merge external signal with our timeout signal
+  const signals: AbortSignal[] = [timeoutController.signal];
+  if (externalSignal) signals.push(externalSignal);
+  const combinedSignal =
+    signals.length === 1
+      ? signals[0]
+      : (() => {
+          const ctrl = new AbortController();
+          signals.forEach((s) => s.addEventListener("abort", () => ctrl.abort()));
+          return ctrl.signal;
+        })();
 
-  if (response.status === 401 && !isAuthEndpoint) {
-    const responseBody = await response.json().catch(() => ({ detail: "Unauthorized access" }));
-    const msg = responseBody.detail ?? responseBody.message ?? "Unauthorized access";
-    const err = Object.assign(new Error(msg), { status: 401 });
+  try {
+    const response = await fetch(url, {
+      method,
+      headers,
+      body: isFormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
+      signal: combinedSignal,
+    });
+
+    clearTimeout(timeoutId);
+
+    // --- 401: clear token, throw cleanly ---
+    if (response.status === 401 && !isAuthEndpoint) {
+      localStorage.removeItem("token");
+      const rb = await safeJson<ErrBody>(response);
+      const msg = rb.detail ?? rb.message ?? "Unauthorized access";
+      const err = Object.assign(new Error(msg), { status: 401 });
+      console.error(`[api] 401 Unauthorized — ${method} ${url}`);
+      throw err;
+    }
+
+    // --- Other non-OK responses ---
+    if (!response.ok) {
+      const rb = await safeJson<ErrBody>(response);
+      const msg = rb.detail ?? rb.message ?? response.statusText;
+      const err = Object.assign(new Error(msg), { status: response.status });
+      console.error(`[api] ${response.status} ${method} ${url} — ${msg}`);
+      throw err;
+    }
+
+    // --- Parse success body safely ---
+    const data = await safeJson<T>(response);
+    return data;
+
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+
+    const isAbort = err instanceof DOMException && err.name === "AbortError";
+
+    // Re-throw cancellations from an external signal immediately (user-initiated)
+    if (isAbort && externalSignal?.aborted) {
+      throw Object.assign(new Error("Request cancelled"), { status: 0 });
+    }
+
+    // Retry once on timeout or network error
+    const isNetworkError = err instanceof TypeError; // fetch throws TypeError on network failure
+    if ((isAbort || isNetworkError) && _attempt < MAX_RETRIES) {
+      const reason = isAbort ? "timeout" : "network error";
+      console.warn(`[api] Retrying after ${reason} (attempt ${_attempt + 1}) — ${method} ${url}`);
+      return apiRequest<T>(options, _attempt + 1);
+    }
+
+    // All retries exhausted or a non-retryable error
+    if (isAbort) {
+      console.error(`[api] Request timed out after ${timeoutMs}ms — ${method} ${url}`);
+      throw Object.assign(new Error("Request timed out. Please check your connection."), { status: 0 });
+    }
+
+    // Already a structured API error — just rethrow
     throw err;
   }
+}
 
-  if (!response.ok) {
-    const responseBody = await response.json().catch(() => ({ detail: "An error occurred" }));
-    const msg = responseBody.detail ?? responseBody.message ?? response.statusText;
-    const err = Object.assign(new Error(msg), { status: response.status });
-    throw err;
+/** Parse JSON from a fetch Response without throwing. Returns {} on failure. */
+async function safeJson<T = Record<string, unknown>>(response: Response): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch {
+    return {} as T;
   }
-
-  return response.json() as Promise<T>;
 }
 
 // ---------------------------------------------------------------------------
