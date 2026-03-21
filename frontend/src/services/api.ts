@@ -110,6 +110,13 @@ interface ApiRequestOptions {
   timeoutMs?: number;
   /** Skip GET response cache even if one exists */
   noCache?: boolean;
+  /**
+   * Request priority hint.
+   * high   — bypasses GET cache (auth/profile — always fresh)
+   * normal — standard 30s GET cache (default)
+   * low    — extended 2-minute GET cache (heavy AI calls: chat, insights)
+   */
+  priority?: "high" | "normal" | "low";
 }
 
 /** Shape of a FastAPI error body */
@@ -142,9 +149,53 @@ let _activeCount = 0;
 export const isLoading = () => _activeCount > 0;
 
 interface CacheEntry<T> { data: T; expiresAt: number }
-/** 30-second GET response cache */
+
+const CACHE_TTL_MS        = 30_000;   // normal  priority: 30s
+const CACHE_TTL_LOW_MS    = 120_000;  // low     priority: 2 min
+const MAX_CACHE_SIZE      = 50;       // LRU cap — evict oldest on overflow
+
+/** 30-second (default) GET response cache with LRU eviction */
 const _cache = new Map<string, CacheEntry<unknown>>();
-const CACHE_TTL_MS = 30_000;
+
+/** Insert into cache, evicting the oldest entry if over MAX_CACHE_SIZE */
+function cacheSet(key: string, entry: CacheEntry<unknown>): void {
+  if (_cache.size >= MAX_CACHE_SIZE) {
+    // Map preserves insertion order — first key is the oldest
+    const oldestKey = _cache.keys().next().value;
+    if (oldestKey !== undefined) _cache.delete(oldestKey);
+  }
+  _cache.set(key, entry);
+}
+
+/**
+ * Invalidate cache entries whose key contains `pattern`.
+ * Call after mutations that affect a resource:
+ *   invalidateCache("/api/v1/insights")
+ *   invalidateCache("/api/v1/auth/me")
+ */
+export function invalidateCache(pattern: string): void {
+  for (const key of _cache.keys()) {
+    if (key.includes(pattern)) _cache.delete(key);
+  }
+}
+
+/**
+ * Debug snapshot for development tooling.
+ * Usage: console.table(getDebugInfo())
+ */
+export function getDebugInfo() {
+  return {
+    activeRequests:  _activeCount,
+    inFlightCount:   _inFlight.size,
+    inFlightKeys:    Array.from(_inFlight.keys()),
+    cacheSize:       _cache.size,
+    cacheMaxSize:    MAX_CACHE_SIZE,
+    cacheKeys:       Array.from(_cache.entries()).map(([k, v]) => ({
+      key: k,
+      expiresInMs: Math.max(0, v.expiresAt - Date.now()),
+    })),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -309,11 +360,14 @@ async function fetchOnce<T>(
  * • Structured per-request logging: {request_id, url, method, status, latency_ms, attempt, error?}
  */
 async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
-  const { url, method = "GET", body, noCache = false } = options;
+  const { url, method = "GET", body, priority = "normal" } = options;
+  // high priority always bypasses cache; noCache option also bypasses
+  const skipCache = options.noCache === true || priority === "high";
+  const cacheTtl  = priority === "low" ? CACHE_TTL_LOW_MS : CACHE_TTL_MS;
   const key = requestKey(method, url, body);
 
   // --- GET cache check ---
-  if (method === "GET" && !noCache) {
+  if (method === "GET" && !skipCache) {
     const cached = _cache.get(key);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data as T;
@@ -335,9 +389,9 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
       try {
         const data = await fetchOnce<T>(options, requestId, attempt, startTime);
 
-        // Cache successful GET responses
-        if (method === "GET" && !noCache) {
-          _cache.set(key, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+        // Cache successful GET responses with priority-aware TTL
+        if (method === "GET" && !skipCache) {
+          cacheSet(key, { data, expiresAt: Date.now() + cacheTtl });
         }
 
         return data;
@@ -429,23 +483,33 @@ export const api = {
     apiRequest({
       url: `${API_BASE_URL}/api/v1/auth/me`,
       token,
+      priority: "high",   // always fetch fresh profile data
     }),
 
-  updateSkills: (skills: string[], token?: string | null): Promise<UserSkills> =>
-    apiRequest({
+  updateSkills: async (skills: string[], token?: string | null): Promise<UserSkills> => {
+    const result = await apiRequest<UserSkills>({
       url: `${API_BASE_URL}/api/v1/auth/me/skills`,
       method: "PUT",
       body: { skills },
       token,
-    }),
+    });
+    // Skills change affects profile and insights — bust both
+    invalidateCache("/api/v1/auth/me");
+    invalidateCache("/api/v1/insights");
+    return result;
+  },
 
-  updateProfile: (profile: UserProfile, token?: string | null) =>
-    apiRequest({
+  updateProfile: async (profile: UserProfile, token?: string | null) => {
+    const result = await apiRequest({
       url: `${API_BASE_URL}/api/v1/auth/me/profile`,
       method: "PUT",
       body: profile,
       token,
-    }),
+    });
+    // Profile update affects /me cache
+    invalidateCache("/api/v1/auth/me");
+    return result;
+  },
 
   uploadFile: (file: File, type: "avatar" | "resume", token?: string | null) => {
     const formData = new FormData();
@@ -460,16 +524,19 @@ export const api = {
     });
   },
 
-  extractSkillsFromResume: (file: File, token?: string | null): Promise<{ extracted: string[] }> => {
+  extractSkillsFromResume: async (file: File, token?: string | null): Promise<{ extracted: string[] }> => {
     const formData = new FormData();
     formData.append("file", file);
     // FormData body → Content-Type set by browser (multipart/form-data + boundary)
-    return apiRequest({
+    const result = await apiRequest<{ extracted: string[] }>({
       url: `${API_BASE_URL}/api/v1/skills/extract-from-resume`,
       method: "POST",
       body: formData,
       token,
     });
+    // Extracted skills may be added to profile — invalidate profile cache
+    invalidateCache("/api/v1/auth/me");
+    return result;
   },
 
   // Analysis
@@ -479,6 +546,7 @@ export const api = {
       method: "POST",
       body: { skills },
       token,
+      priority: "low",    // heavy AI call — cache for 2 minutes
     }),
 
   analyzeSkills: async (skills: string[], token?: string | null): Promise<AnalysisResult> => {
@@ -494,7 +562,11 @@ export const api = {
       method: "POST",
       body: { skills },
       token,
+      priority: "normal",
     });
+
+    // Stale insights may now be wrong — bust insights cache
+    invalidateCache("/api/v1/insights");
 
     // Map backend shape {matches:[{role, score, missing}]} → UI shape
     if (data.matches) {
