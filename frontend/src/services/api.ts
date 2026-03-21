@@ -131,26 +131,100 @@ interface ErrBody {
 }
 
 // ---------------------------------------------------------------------------
-// Config
+// Logging Hook & Auto Invalidation
 // ---------------------------------------------------------------------------
 
-const MAX_RETRIES   = 2;
-const BASE_DELAY_MS = 500;  // exponential backoff: 500ms → 1000ms
+export type AppLogger = {
+  debug: (msg: string, data?: unknown) => void;
+  error: (msg: string, data?: unknown) => void;
+  warn: (msg: string, data?: unknown) => void;
+};
+let _logger: AppLogger = console;
 
-/** HTTP status codes that are safe to retry (server-side transient errors) */
+/** Set a custom logger for telemetry (e.g. Sentry/Datadog) */
+export function setApiLogger(logger: AppLogger) {
+  _logger = logger;
+}
+
+/** Automatically busts tags when specific endpoints succeed with mutating methods */
+const AUTO_INVALIDATE_RULES: Array<{ match: (url: string) => boolean; tags: string[] }> = [
+  { match: (url) => url.includes("/auth/me/skills"),   tags: ["user", "profile", "insights"] },
+  { match: (url) => url.includes("/auth/me/profile"),  tags: ["user", "profile"] },
+  { match: (url) => url.includes("/skills/extract-from-resume"), tags: ["user"] },
+  { match: (url) => url.includes("/chat"),             tags: ["chat"] },
+  { match: (url) => url.includes("/analyze"),          tags: ["insights"] },
+];
+
+// ---------------------------------------------------------------------------
+// Config & Cache Constants
+// ---------------------------------------------------------------------------
+
+const MAX_RETRIES      = 2;
+const BASE_DELAY_MS    = 500;  // exponential backoff
+const CACHE_TTL_MS     = 30_000;   // normal priority: exact 30s
+const CACHE_TTL_LOW_MS = 120_000;  // low priority: exact 2 min
+const MAX_CACHE_SIZE   = 50;       // LRU cap
+
+const MAX_CONCURRENT_GLOBAL = 5;
+const MAX_CONCURRENT_HEAVY  = 2;
+
+/** HTTP status codes that are retryable */
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
 // ---------------------------------------------------------------------------
-// Cache config
+// State: Queue, In-Flight, GET cache, Tag index
 // ---------------------------------------------------------------------------
 
-const CACHE_TTL_MS     = 30_000;   // normal priority base TTL
-const CACHE_TTL_LOW_MS = 120_000;  // low    priority base TTL
-const MAX_CACHE_SIZE   = 50;       // LRU cap
+type QueueTask = {
+  isHeavy: boolean;
+  execute: () => Promise<void>;
+};
 
-// ---------------------------------------------------------------------------
-// State: deduplication, loading counter, GET cache, tag index
-// ---------------------------------------------------------------------------
+class RequestQueue {
+  private activeGlobal = 0;
+  private activeHeavy  = 0;
+  private queue: QueueTask[] = [];
+
+  async enqueue(isHeavy: boolean, task: () => Promise<unknown>): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      this.queue.push({
+        isHeavy,
+        execute: async () => {
+          this.activeGlobal++;
+          if (isHeavy) this.activeHeavy++;
+          try {
+            resolve(await task());
+          } catch (e) {
+            reject(e);
+          } finally {
+            this.activeGlobal--;
+            if (isHeavy) this.activeHeavy--;
+            this.pump();
+          }
+        }
+      });
+      this.pump();
+    });
+  }
+
+  private pump() {
+    if (this.queue.length === 0) return;
+    if (this.activeGlobal >= MAX_CONCURRENT_GLOBAL) return;
+
+    // Find the first task we can legally run
+    const idx = this.queue.findIndex(t => !t.isHeavy || this.activeHeavy < MAX_CONCURRENT_HEAVY);
+    if (idx !== -1) {
+      const task = this.queue.splice(idx, 1)[0];
+      void task.execute();
+    }
+  }
+
+  get stats() {
+    return { active: this.activeGlobal, queued: this.queue.length };
+  }
+}
+
+const _queue = new RequestQueue();
 
 /** In-flight request map — key → Promise. Prevents duplicate concurrent requests. */
 const _inFlight = new Map<string, Promise<unknown>>();
@@ -227,24 +301,7 @@ function cacheGet(key: string): CacheEntry | undefined {
   return entry;
 }
 
-/**
- * Compute an adaptive TTL based on base priority TTL and observed response latency.
- *
- * Heuristic:
- *   • Fast response (< 250ms)  → likely cached/static server-side → extend TTL by up to 50%
- *   • Slow response (> 2000ms) → likely dynamic/expensive          → shorten TTL by up to 50%
- *   • Mid-range                → linear interpolation
- */
-function adaptiveTtl(baseTtlMs: number, latencyMs: number): number {
-  const FAST = 250;
-  const SLOW = 2000;
-  if (latencyMs <= FAST) return Math.round(baseTtlMs * 1.5);
-  if (latencyMs >= SLOW) return Math.round(baseTtlMs * 0.5);
-  const t = (latencyMs - FAST) / (SLOW - FAST);       // 0..1
-  const multiplier = 1.5 - t;                          // 1.5..0.5
-  return Math.round(baseTtlMs * multiplier);
-}
-
+// (adaptiveTtl removed)
 // ---------------------------------------------------------------------------
 // Public cache API
 // ---------------------------------------------------------------------------
@@ -282,8 +339,10 @@ export function invalidateTag(tag: string): void {
  *         console.log(getDebugInfo())
  */
 export function getDebugInfo() {
+  const stats = _queue.stats;
   return {
-    activeRequests: _activeCount,
+    activeRequests: stats.active,
+    queuedRequests: stats.queued,
     inFlightCount:  _inFlight.size,
     inFlightKeys:   Array.from(_inFlight.keys()),
     cacheSize:      _cache.size,
@@ -336,12 +395,11 @@ function logRequest(entry: {
   error?: string;
 }) {
   if (entry.error) {
-    console.error("[api]", entry);
+    _logger.error("[api]", entry);
   } else {
-    console.debug("[api]", entry);
+    _logger.debug("[api]", entry);
   }
 }
-
 /** Short random 6-char ID for correlating log lines */
 function makeRequestId(): string {
   return Math.random().toString(36).slice(2, 8);
@@ -471,21 +529,21 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
 
   // --- GET cache check with stale-while-revalidate ---
   if (method === "GET" && !skipCache) {
-    const cached = cacheGet(key);   // promotes to MRU on hit
+    const cached = cacheGet(key);
     if (cached) {
-      // Return cached data immediately, then refresh in the background
       const remaining = cached.expiresAt - Date.now();
       const halfLife  = (cached.expiresAt - (Date.now() - remaining)) / 2;
-      if (remaining < halfLife) {
-        // Entry is in its second half of TTL — trigger background revalidation
-        // Fire-and-forget: don't use dedup, don't block caller
-        void fetchOnce<T>(options, makeRequestId(), 0, Date.now()).then((fresh) => {
-          cacheSet(key, {
-            data:      fresh,
-            expiresAt: Date.now() + baseTtl,
-            tags,
-          });
-        }).catch(() => { /* background refresh failure is silent */ });
+      
+      // SWR: If entry is stale, AND we aren't already fetching it, refresh in background
+      if (remaining < halfLife && !_inFlight.has(key)) {
+        const bgPromise = _queue.enqueue(priority === "low", () =>
+          fetchOnce<T>(options, makeRequestId(), 0, Date.now())
+        ).then((fresh) => {
+          cacheSet(key, { data: fresh, expiresAt: Date.now() + baseTtl, tags });
+        }).catch(() => { /* background refresh failure is silent */ })
+          .finally(() => _inFlight.delete(key));
+          
+        _inFlight.set(key, bgPromise);
       }
       return cached.data as T;
     }
@@ -497,36 +555,38 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
 
   const requestId = makeRequestId();
   const startTime = Date.now();
-  _activeCount++;
 
-  const promise = (async (): Promise<T> => {
+  const task = async (): Promise<T> => {
     let attempt = 0;
 
     while (true) {  // eslint-disable-line no-constant-condition
       try {
         const data = await fetchOnce<T>(options, requestId, attempt, startTime);
 
-        // Cache successful GET responses with adaptive TTL + tags
+        // Cache successful GET responses with fixed TTL
         if (method === "GET" && !skipCache) {
-          const latencyMs = Date.now() - startTime;
-          const ttl = adaptiveTtl(baseTtl, latencyMs);
-          cacheSet(key, { data, expiresAt: Date.now() + ttl, tags });
+          cacheSet(key, { data, expiresAt: Date.now() + baseTtl, tags });
+        }
+
+        // Auto-invalidate tags on successful mutations
+        if (method !== "GET") {
+          for (const rule of AUTO_INVALIDATE_RULES) {
+            if (rule.match(url)) {
+              rule.tags.forEach(invalidateTag);
+            }
+          }
         }
 
         return data;
 
       } catch (err: unknown) {
         const e = err as { status?: number; _retryable?: boolean; _isTimeout?: boolean; message?: string };
-
-        // Determine if we should retry
-        const isRetryable =
-          e._retryable === true ||                   // network error or timeout (flagged by fetchOnce)
-          RETRYABLE_STATUSES.has(e.status ?? 0);     // 502 / 503 / 504
+        const isRetryable = e._retryable === true || RETRYABLE_STATUSES.has(e.status ?? 0);
 
         if (isRetryable && attempt < MAX_RETRIES) {
           const delayMs = BASE_DELAY_MS * Math.pow(2, attempt);
           const reason = e._isTimeout ? "timeout" : e.status ? `HTTP ${e.status}` : "network error";
-          console.warn(
+          _logger.warn(
             `[api] [${requestId}] Retrying after ${reason} (attempt ${attempt + 1}/${MAX_RETRIES}, backoff ${delayMs}ms) — ${method} ${url}`
           );
           await sleep(delayMs);
@@ -534,7 +594,6 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
           continue;
         }
 
-        // All retries exhausted — surface a friendly error
         if (e._isTimeout) {
           logRequest({ request_id: requestId, method, url, status: "timeout", latency_ms: Date.now() - startTime, attempt, error: "timed out" });
           throw Object.assign(new Error("Request timed out. Please check your connection."), { status: 0 });
@@ -543,14 +602,14 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
           logRequest({ request_id: requestId, method, url, status: "network", latency_ms: Date.now() - startTime, attempt, error: "network error" });
           throw Object.assign(new Error("Network error. Please check your connection."), { status: 0 });
         }
-
         throw err;
       }
     }
-  })().finally(() => {
+  };
+
+  const promise = _queue.enqueue(priority === "low", task).finally(() => {
     _inFlight.delete(key);
-    _activeCount--;
-  });
+  }) as Promise<T>;
 
   _inFlight.set(key, promise);
   return promise;

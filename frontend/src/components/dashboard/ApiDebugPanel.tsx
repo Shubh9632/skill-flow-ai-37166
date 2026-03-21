@@ -41,13 +41,17 @@ export const ApiDebugPanel = () => {
 
             <div className="space-y-4">
                 {/* Metrics */}
-                <div className="grid grid-cols-2 gap-2 text-white/80">
+                <div className="grid grid-cols-3 gap-2 text-white/80">
                     <div className="bg-white/10 p-2 rounded">
-                        <div className="text-[10px] uppercase opacity-70">Active Req</div>
+                        <div className="text-[10px] uppercase opacity-70">Active</div>
                         <div className="text-xl font-bold text-white">{info.activeRequests}</div>
                     </div>
                     <div className="bg-white/10 p-2 rounded">
-                        <div className="text-[10px] uppercase opacity-70">In-Flight</div>
+                        <div className="text-[10px] uppercase opacity-70">Queued</div>
+                        <div className="text-xl font-bold text-white">{info.queuedRequests}</div>
+                    </div>
+                    <div className="bg-white/10 p-2 rounded">
+                        <div className="text-[10px] uppercase opacity-70">Deduplicating</div>
                         <div className="text-xl font-bold text-white">{info.inFlightCount}</div>
                     </div>
                 </div>
