@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, Header
+from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 import logging
@@ -42,20 +42,15 @@ class InsightRequest(BaseModel):
     skills: List[str]
 
 
-async def get_optional_user(authorization: Optional[str] = Header(None)) -> Optional[dict]:
+async def get_optional_user(request: Request) -> Optional[dict]:
     """
-    Optional auth dependency:
-    - If a valid Bearer token is provided, returns the current user.
-    - If missing/invalid, returns None instead of raising, so the endpoint can be used without backend auth.
-    This keeps compatibility with the legacy JWT auth while allowing Clerk-only frontends to call insights.
+    Optional auth dependency — returns the Clerk user if a valid Bearer token
+    is present, or None if the request is unauthenticated / token is invalid.
+    Use on endpoints that should work both with and without a Clerk session.
     """
-    if not authorization:
-        return None
     try:
-        # Reuse existing auth logic; FastAPI will inject the header value here
-        return await get_current_user(authorization=authorization)
+        return await get_current_user(request)
     except HTTPException:
-        # Treat invalid token the same as anonymous for this endpoint
         return None
 
 

@@ -29,17 +29,20 @@ app = FastAPI(
     openapi_url="/openapi.json"
 )
 
-# --- Standardized CORS Configuration ---
-origins = [
+# --- Production CORS Configuration ---
+# Static list covers localhost dev + production Vercel URL.
+# allow_origin_regex additionally covers all Vercel preview deploy URLs
+# (e.g. skill-flow-ai-<hash>-team.vercel.app) so previews work out of the box.
+_CORS_ORIGINS = [
     "http://localhost:5173",
     "http://localhost:3000",
-    "https://skill-flow-ai-37166.vercel.app"
+    "https://skill-flow-ai-37166.vercel.app",
 ]
 
-# Standard middleware for normal flow
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=_CORS_ORIGINS,
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -58,7 +61,7 @@ from app.api.v1.endpoints import debug as debug_endpoints
 os.makedirs("uploads", exist_ok=True)
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
-logger.info(f"CORS allowed origins: {origins}")
+logger.info(f"CORS allowed origins: {_CORS_ORIGINS} + *.vercel.app (regex)")
 
 # Include API routers
 app.include_router(jobs_endpoints.router, prefix="/api/v1", tags=["jobs"])

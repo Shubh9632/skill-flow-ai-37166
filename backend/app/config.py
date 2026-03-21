@@ -4,8 +4,7 @@ from typing import List, Optional
 class Settings(BaseSettings):
     MONGODB_URI: str = "mongodb://localhost:27017/"
     DATABASE_NAME: str = "skill2job"
-    SECRET_KEY: str = "supersecretkey" # Override in .env
-    CLERK_SECRET_KEY: Optional[str] = None
+    SECRET_KEY: str = "supersecretkey"  # Override in .env — used only for legacy local auth
     PROXY_LIST: List[str] = []
     
     # Feature Flags
