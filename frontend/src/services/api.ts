@@ -706,15 +706,40 @@ export const api = {
   extractSkillsFromResume: async (file: File, token?: string | null): Promise<{ extracted: string[] }> => {
     const formData = new FormData();
     formData.append("file", file);
-    const result = await apiRequest<{ extracted: string[] }>({
+    
+    // 1. Submit the file and receive a background job block
+    const { job_id } = await apiRequest<{ job_id: string }>({
       url: `${API_BASE_URL}/api/v1/skills/extract-from-resume`,
       method: "POST",
       body: formData,
       token,
-      timeoutMs: 60000,
     });
-    invalidateTag("user");
-    return result;
+
+    // 2. Poll the status roughly every 2 seconds
+    while (true) {
+      await new Promise((r) => setTimeout(r, 2000));
+      
+      const statusResponse = await apiRequest<{
+        status: string;
+        result?: string[];
+        error?: string;
+      }>({
+        url: `${API_BASE_URL}/api/v1/skills/extract-status/${job_id}`,
+        method: "GET",
+        token,
+        timeoutMs: 15000, // Short timeout for polling checks
+        priority: "high", // Keep high priority to avoid queue choking
+      });
+
+      if (statusResponse.status === "completed") {
+        invalidateTag("user");
+        return { extracted: statusResponse.result || [] };
+      }
+
+      if (statusResponse.status === "failed") {
+        throw new Error(statusResponse.error || "Async extraction failed remotely.");
+      }
+    }
   },
 
   // Analysis
