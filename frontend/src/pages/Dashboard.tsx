@@ -56,10 +56,10 @@ const Dashboard = () => {
     // Safety timeout to prevent infinite loading screen
     const timeoutId = setTimeout(() => {
       if (loading) {
-        console.warn("Dashboard: Loading timed out after 7s. Forcing loading to false.");
+        console.warn("Dashboard: Loading timed out after 20s. Forcing loading to false.");
         setLoading(false);
       }
-    }, 7000);
+    }, 20000);
 
     const loadProfile = async () => {
       console.log("Dashboard: Auth state check", { authLoaded, userLoaded, isSignedIn: !!user });

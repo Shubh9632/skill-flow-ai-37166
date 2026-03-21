@@ -425,7 +425,7 @@ async function fetchOnce<T>(
     token,
     isAuthEndpoint = false,
     signal: externalSignal,
-    timeoutMs = 8000,
+    timeoutMs = 30000,
   } = options;
 
   const headers: Record<string, string> = {};
@@ -711,6 +711,7 @@ export const api = {
       method: "POST",
       body: formData,
       token,
+      timeoutMs: 60000,
     });
     invalidateTag("user");
     return result;
@@ -725,6 +726,7 @@ export const api = {
       token,
       priority: "low",
       tags: ["insights"],
+      timeoutMs: 60000,
     }),
 
   analyzeSkills: async (skills: string[], token?: string | null): Promise<AnalysisResult> => {
@@ -741,6 +743,7 @@ export const api = {
       body: { skills },
       token,
       priority: "normal",
+      timeoutMs: 60000,
     });
 
     invalidateTag("insights");
@@ -824,5 +827,6 @@ export const api = {
       method: "POST",
       body: { messages, role_override: null },
       token,
+      timeoutMs: 60000,
     }),
 };
