@@ -94,7 +94,7 @@ export interface SignupData {
 }
 
 // ---------------------------------------------------------------------------
-// Core request helper
+// Core request helper — advanced production version
 // ---------------------------------------------------------------------------
 
 interface ApiRequestOptions {
@@ -102,37 +102,110 @@ interface ApiRequestOptions {
   method?: string;
   body?: unknown | FormData;
   token?: string | null;
-  /** Caller is an auth endpoint — skip 401 token-clear guard */
+  /** Skip 401 token-clear + logging guard (use for /auth/login, /auth/register) */
   isAuthEndpoint?: boolean;
-  /** Provide an external AbortSignal for component-level cancellation */
+  /** External AbortSignal for component-level cancellation */
   signal?: AbortSignal;
-  /** Timeout in milliseconds (default: 8000). Set 0 to disable. */
+  /** Per-request timeout in ms (default 8000, set 0 to disable) */
   timeoutMs?: number;
+  /** Skip GET response cache even if one exists */
+  noCache?: boolean;
 }
 
-/** How many times to retry on network error or timeout before giving up. */
-const MAX_RETRIES = 1;
-
-/** Shape of a FastAPI error body. */
+/** Shape of a FastAPI error body */
 interface ErrBody {
   detail?: string;
   message?: string;
 }
 
-/**
- * Centralised fetch wrapper — production-hardened.
- *
- * Features:
- *  • 8-second AbortController timeout (configurable via timeoutMs)
- *  • Optional external AbortSignal for component-level cancellation
- *  • Automatic 1-retry on network errors and timeouts
- *  • Safe JSON parsing — never crashes on malformed server responses
- *  • Content-Type: application/json for plain objects; omitted for FormData
- *    so the browser can set the correct multipart/form-data boundary
- *  • Clean 401 handling: clears stored token, throws with status=401
- *  • Structured console.error logging on every failure
- */
-async function apiRequest<T = unknown>(options: ApiRequestOptions, _attempt = 0): Promise<T> {
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+const MAX_RETRIES   = 2;
+const BASE_DELAY_MS = 500;  // exponential backoff: 500ms, 1000ms
+
+/** HTTP status codes that are safe to retry (server-side transient errors) */
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+
+// ---------------------------------------------------------------------------
+// State: deduplication, loading counter, GET cache
+// ---------------------------------------------------------------------------
+
+/** In-flight request map — key → Promise<unknown>. Prevents duplicate requests. */
+const _inFlight = new Map<string, Promise<unknown>>();
+
+/** Count of active requests (incremented on start, decremented on settle) */
+let _activeCount = 0;
+
+/** Expose for components: true while any apiRequest is outstanding */
+export const isLoading = () => _activeCount > 0;
+
+interface CacheEntry<T> { data: T; expiresAt: number }
+/** 30-second GET response cache */
+const _cache = new Map<string, CacheEntry<unknown>>();
+const CACHE_TTL_MS = 30_000;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Parse JSON from a Response without throwing. Returns {} on parse failure. */
+async function safeJson<T = Record<string, unknown>>(response: Response): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+/** Simple hash for deduplication / cache key of a request body */
+function hashBody(body: unknown): string {
+  if (body === undefined || body === null) return "";
+  if (body instanceof FormData) return "[FormData]";
+  try { return JSON.stringify(body); } catch { return "[unstringifiable]"; }
+}
+
+/** Build a stable key for dedup / cache */
+function requestKey(method: string, url: string, body: unknown): string {
+  return `${method}:${url}:${hashBody(body)}`;
+}
+
+/** Structured log entry printed on every request completion */
+function logRequest(entry: {
+  request_id: string;
+  method: string;
+  url: string;
+  status: number | "timeout" | "network" | "cancelled";
+  latency_ms: number;
+  attempt: number;
+  error?: string;
+}) {
+  if (entry.error) {
+    console.error("[api]", entry);
+  } else {
+    console.debug("[api]", entry);
+  }
+}
+
+/** Short random 6-char ID for correlating log lines */
+function makeRequestId(): string {
+  return Math.random().toString(36).slice(2, 8);
+}
+
+/** Exponential backoff delay */
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------------------
+// Core: single fetch attempt (no retry logic here)
+// ---------------------------------------------------------------------------
+
+async function fetchOnce<T>(
+  options: ApiRequestOptions,
+  requestId: string,
+  attempt: number,
+  startTime: number,
+): Promise<T> {
   const {
     url,
     method = "GET",
@@ -143,7 +216,6 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions, _attempt = 0)
     timeoutMs = 8000,
   } = options;
 
-  // Build headers
   const headers: Record<string, string> = {};
   const authToken = token ?? localStorage.getItem("token");
   if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
@@ -151,23 +223,20 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions, _attempt = 0)
   const isFormData = body instanceof FormData;
   if (body && !isFormData) headers["Content-Type"] = "application/json";
 
-  // Timeout via AbortController (combined with any external signal)
-  const timeoutController = new AbortController();
+  // Timeout controller merged with optional external signal
+  const timeoutCtrl = new AbortController();
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  if (timeoutMs > 0) {
-    timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
-  }
+  if (timeoutMs > 0) timeoutId = setTimeout(() => timeoutCtrl.abort(), timeoutMs);
 
-  // Merge external signal with our timeout signal
-  const signals: AbortSignal[] = [timeoutController.signal];
+  const signals: AbortSignal[] = [timeoutCtrl.signal];
   if (externalSignal) signals.push(externalSignal);
-  const combinedSignal =
+  const signal =
     signals.length === 1
       ? signals[0]
       : (() => {
-          const ctrl = new AbortController();
-          signals.forEach((s) => s.addEventListener("abort", () => ctrl.abort()));
-          return ctrl.signal;
+          const c = new AbortController();
+          signals.forEach((s) => s.addEventListener("abort", () => c.abort()));
+          return c.signal;
         })();
 
   try {
@@ -175,32 +244,29 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions, _attempt = 0)
       method,
       headers,
       body: isFormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
-      signal: combinedSignal,
+      signal,
     });
-
     clearTimeout(timeoutId);
 
-    // --- 401: clear token, throw cleanly ---
+    const latency = Date.now() - startTime;
+
     if (response.status === 401 && !isAuthEndpoint) {
       localStorage.removeItem("token");
       const rb = await safeJson<ErrBody>(response);
       const msg = rb.detail ?? rb.message ?? "Unauthorized access";
-      const err = Object.assign(new Error(msg), { status: 401 });
-      console.error(`[api] 401 Unauthorized — ${method} ${url}`);
-      throw err;
+      logRequest({ request_id: requestId, method, url, status: 401, latency_ms: latency, attempt, error: msg });
+      throw Object.assign(new Error(msg), { status: 401 });
     }
 
-    // --- Other non-OK responses ---
     if (!response.ok) {
       const rb = await safeJson<ErrBody>(response);
       const msg = rb.detail ?? rb.message ?? response.statusText;
-      const err = Object.assign(new Error(msg), { status: response.status });
-      console.error(`[api] ${response.status} ${method} ${url} — ${msg}`);
-      throw err;
+      logRequest({ request_id: requestId, method, url, status: response.status, latency_ms: latency, attempt, error: msg });
+      throw Object.assign(new Error(msg), { status: response.status });
     }
 
-    // --- Parse success body safely ---
     const data = await safeJson<T>(response);
+    logRequest({ request_id: requestId, method, url, status: response.status, latency_ms: latency, attempt });
     return data;
 
   } catch (err: unknown) {
@@ -208,38 +274,115 @@ async function apiRequest<T = unknown>(options: ApiRequestOptions, _attempt = 0)
 
     const isAbort = err instanceof DOMException && err.name === "AbortError";
 
-    // Re-throw cancellations from an external signal immediately (user-initiated)
+    // User-initiated cancellation — surface immediately, no retry
     if (isAbort && externalSignal?.aborted) {
+      logRequest({ request_id: requestId, method, url, status: "cancelled", latency_ms: Date.now() - startTime, attempt, error: "cancelled" });
       throw Object.assign(new Error("Request cancelled"), { status: 0 });
     }
 
-    // Retry once on timeout or network error
-    const isNetworkError = err instanceof TypeError; // fetch throws TypeError on network failure
-    if ((isAbort || isNetworkError) && _attempt < MAX_RETRIES) {
-      const reason = isAbort ? "timeout" : "network error";
-      console.warn(`[api] Retrying after ${reason} (attempt ${_attempt + 1}) — ${method} ${url}`);
-      return apiRequest<T>(options, _attempt + 1);
-    }
+    // Propagate structured API errors (4xx that shouldn't retry)
+    if (!isAbort && !(err instanceof TypeError)) throw err;
 
-    // All retries exhausted or a non-retryable error
-    if (isAbort) {
-      console.error(`[api] Request timed out after ${timeoutMs}ms — ${method} ${url}`);
-      throw Object.assign(new Error("Request timed out. Please check your connection."), { status: 0 });
-    }
-
-    // Already a structured API error — just rethrow
-    throw err;
+    // Mark as timeout or network error for retry logic
+    throw Object.assign(new Error(isAbort ? "timeout" : "network"), {
+      status: 0,
+      _retryable: true,
+      _isTimeout: isAbort,
+    });
   }
 }
 
-/** Parse JSON from a fetch Response without throwing. Returns {} on failure. */
-async function safeJson<T = Record<string, unknown>>(response: Response): Promise<T> {
-  try {
-    return (await response.json()) as T;
-  } catch {
-    return {} as T;
+// ---------------------------------------------------------------------------
+// Public: apiRequest with retry + backoff + dedup + cache
+// ---------------------------------------------------------------------------
+
+/**
+ * Production-grade API request helper.
+ *
+ * • Auto Content-Type: JSON for plain bodies, omitted for FormData
+ * • 8s timeout with AbortController (configurable via timeoutMs)
+ * • Exponential backoff: 500ms × 2^attempt, up to MAX_RETRIES=2
+ * • Status-based retry: network/timeout/502/503/504 only
+ * • In-flight deduplication: same (method+url+body) → shared Promise
+ * • 30s GET response cache (bypass with noCache: true)
+ * • Active request counter via isLoading()
+ * • Structured per-request logging: {request_id, url, method, status, latency_ms, attempt, error?}
+ */
+async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<T> {
+  const { url, method = "GET", body, noCache = false } = options;
+  const key = requestKey(method, url, body);
+
+  // --- GET cache check ---
+  if (method === "GET" && !noCache) {
+    const cached = _cache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data as T;
+    }
   }
+
+  // --- In-flight deduplication ---
+  const existing = _inFlight.get(key);
+  if (existing) return existing as Promise<T>;
+
+  const requestId = makeRequestId();
+  const startTime = Date.now();
+  _activeCount++;
+
+  const promise = (async (): Promise<T> => {
+    let attempt = 0;
+
+    while (true) {  // eslint-disable-line no-constant-condition
+      try {
+        const data = await fetchOnce<T>(options, requestId, attempt, startTime);
+
+        // Cache successful GET responses
+        if (method === "GET" && !noCache) {
+          _cache.set(key, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+        }
+
+        return data;
+
+      } catch (err: unknown) {
+        const e = err as { status?: number; _retryable?: boolean; _isTimeout?: boolean; message?: string };
+
+        // Determine if we should retry
+        const isRetryable =
+          e._retryable === true ||                   // network error or timeout (flagged by fetchOnce)
+          RETRYABLE_STATUSES.has(e.status ?? 0);     // 502 / 503 / 504
+
+        if (isRetryable && attempt < MAX_RETRIES) {
+          const delayMs = BASE_DELAY_MS * Math.pow(2, attempt);
+          const reason = e._isTimeout ? "timeout" : e.status ? `HTTP ${e.status}` : "network error";
+          console.warn(
+            `[api] [${requestId}] Retrying after ${reason} (attempt ${attempt + 1}/${MAX_RETRIES}, backoff ${delayMs}ms) — ${method} ${url}`
+          );
+          await sleep(delayMs);
+          attempt++;
+          continue;
+        }
+
+        // All retries exhausted — surface a friendly error
+        if (e._isTimeout) {
+          logRequest({ request_id: requestId, method, url, status: "timeout", latency_ms: Date.now() - startTime, attempt, error: "timed out" });
+          throw Object.assign(new Error("Request timed out. Please check your connection."), { status: 0 });
+        }
+        if (e._retryable) {
+          logRequest({ request_id: requestId, method, url, status: "network", latency_ms: Date.now() - startTime, attempt, error: "network error" });
+          throw Object.assign(new Error("Network error. Please check your connection."), { status: 0 });
+        }
+
+        throw err;
+      }
+    }
+  })().finally(() => {
+    _inFlight.delete(key);
+    _activeCount--;
+  });
+
+  _inFlight.set(key, promise);
+  return promise;
 }
+
 
 // ---------------------------------------------------------------------------
 // Friendly error messages for components
