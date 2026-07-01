@@ -30,7 +30,7 @@ class ExtractedSkillsResponse(BaseModel):
     extracted: List[str]
 
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
-MAX_TEXT_CHARS = 15000
+MAX_TEXT_CHARS = 8000
 MAX_SKILLS_COUNT = 100
 MAX_SKILL_LENGTH = 32
 
