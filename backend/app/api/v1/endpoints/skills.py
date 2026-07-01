@@ -105,9 +105,6 @@ async def process_resume_task(job_id: str, content: bytes):
             
         text = re.sub(r'\s+', ' ', text).strip()
         
-        if len(text) > MAX_TEXT_CHARS:
-            text = text[:MAX_TEXT_CHARS]
-        
         if not text:
             # Fallback to OCR
             try:
@@ -124,6 +121,9 @@ async def process_resume_task(job_id: str, content: bytes):
                      raise ValueError("OCR also failed to extract text.")
             except Exception as e:
                  raise Exception(f"Scanned PDF detected. OCR failed or missing deps: {e}")
+                 
+        if len(text) > MAX_TEXT_CHARS:
+            text = text[:MAX_TEXT_CHARS]
 
         # AI Generation
         system_prompt = "You are a resume parser. Only extract skills explicitly mentioned in the resume text."

@@ -235,7 +235,7 @@ async def gemini_generate(system_prompt: str, user_prompt: str, json_mode: bool 
     
     payload: dict[str, Any] = {
         "model": settings.GROQ_MODEL,
-        "max_tokens": 8192,
+        "max_tokens": 1024,
     }
 
     if json_mode:
@@ -355,7 +355,7 @@ async def gemini_chat(system_prompt: str, messages: list[dict]) -> str:
         "model": settings.GROQ_MODEL,
         "messages": groq_messages,
         "temperature": 0.7,
-        "max_tokens": 8192,
+        "max_tokens": 1024,
     }
 
     # --- Cache lookup (hash the last user message) ---
